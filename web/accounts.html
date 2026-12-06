@@ -2,7 +2,30 @@
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>多账号挂机 · FGOMAA</title>
 <style>
-:root{color-scheme:dark;font:15px/1.5 "Microsoft YaHei UI",sans-serif;color:#e6edf5;background:#0e141d}body{max-width:1120px;margin:32px auto;padding:0 24px}header,.row,form{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:26px}h2{font-size:20px;margin:0}a{color:#66d6fb}form,article{background:#192230;padding:18px;border:1px solid #344455;border-radius:10px;margin:14px 0}button,input,select{font:inherit;color:inherit;background:#101924;border:1px solid #52657b;border-radius:6px;padding:5px 10px}input[type=number]{width:64px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button.primary{background:#175677}.row{margin:9px 0}small,summary{color:#afbdd0}pre{white-space:pre-wrap;overflow:auto;max-height:230px;font-size:12px}#error{color:#ffb4a2}#empty{color:#afbdd0}
+:root{color-scheme:dark;--bg:#0b0f17;--surface:#151e2e;--input:#0c121c;--border:rgba(148,163,184,0.22);--subtle:rgba(148,163,184,0.14);--text:#f1f5f9;--muted:#8b9bb4;--cyan:#38bdf8;--danger:#fca5a5;font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:var(--text);background:var(--bg)}
+*{box-sizing:border-box}
+body{max-width:1080px;margin:24px auto;padding:0 24px 36px}
+header,.row,form{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:14px}
+h1{font-size:20px;margin:0;color:#fff}
+h2{font-size:15.5px;margin:0;color:#fff}
+a{color:var(--cyan);text-decoration:none;font-size:13px}
+a:hover{text-decoration:underline}
+form,article{background:var(--surface);padding:16px 18px;border:1px solid var(--subtle);border-radius:12px;margin:12px 0;box-shadow:0 2px 8px rgba(0,0,0,.28)}
+button,input,select{font:inherit;color:var(--text);background:var(--input);border:1px solid var(--border);border-radius:7px;padding:6px 11px;outline:none;transition:border-color .15s,background .15s}
+input:focus,select:focus{border-color:var(--cyan)}
+input[type=number]{width:68px}
+button{cursor:pointer;background:rgba(255,255,255,.04);font-weight:500}
+button:hover:not(:disabled){background:rgba(255,255,255,.09)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--cyan);color:#071320;border-color:transparent;font-weight:700}
+button.primary:hover:not(:disabled){background:#7dd3fc}
+.row{margin:10px 0}
+.state{font-size:12px;padding:2px 10px;border-radius:999px;background:rgba(56,189,248,.14);color:var(--cyan)}
+small,summary{color:var(--muted);font-size:12px}
+summary{cursor:pointer;user-select:none}
+pre{white-space:pre-wrap;overflow:auto;max-height:220px;font-size:11.5px;font-family:Consolas,monospace;background:#080c13;border:1px solid var(--subtle);border-radius:8px;padding:10px 12px;color:#cbd5e1;margin:8px 0 0}
+#error{color:var(--danger);font-size:13px}#empty{color:var(--muted);font-size:13px}
 </style>
 <header><h1>多账号挂机</h1><a href="/index.html">返回主界面</a></header>
 <form id="create"><input id="name" required maxlength="60" placeholder="账号名称" aria-label="账号名称"><select id="region" aria-label="区服"><option value="CN">国服</option><option value="JP">日服</option></select><select id="devices" required aria-label="绑定设备"></select><button type="button" id="refresh">刷新设备</button><button class="primary">添加账号</button></form>

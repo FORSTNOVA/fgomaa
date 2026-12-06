@@ -4,189 +4,486 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/battlefield.css">
-  <title>FGO MAA Assistant - 现代化智能自动化客户端</title>
+  <title>FGO MAA Assistant</title>
   <style>
     :root {
-      --bg-dark: #0d1117;
-      --bg-panel: #161b22;
-      --bg-card: rgba(30, 36, 50, 0.7);
-      --bg-card-hover: rgba(38, 46, 64, 0.9);
-      --border-color: #30363d;
-      --text-main: #f0f6fc;
-      --text-muted: #8b949e;
-      --accent-green: #238636;
-      --accent-green-hover: #2ea043;
+      --bg-dark: #0b0f17;
+      --bg-panel: #111824;
+      --bg-card: #151e2e;
+      --bg-card-hover: #1b263b;
+      --bg-elevated: #1c273b;
+      --bg-input: #0c121c;
+      --border-subtle: rgba(148, 163, 184, 0.14);
+      --border-color: rgba(148, 163, 184, 0.24);
+      --border-strong: rgba(148, 163, 184, 0.38);
+      --text-main: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #8b9bb4;
+      --accent-green: #22c55e;
+      --accent-green-hover: #16a34a;
       --accent-cyan: #38bdf8;
+      --accent-cyan-soft: rgba(56, 189, 248, 0.14);
       --accent-purple: #a855f7;
-      --accent-amber: #e3b341;
-      --accent-red: #da3633;
+      --accent-amber: #f59e0b;
+      --accent-red: #ef4444;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-    body { background-color: var(--bg-dark); color: var(--text-main); height: 100vh; overflow: hidden; display: flex; }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    }
+    body {
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.22); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.38); }
 
-    /* 侧边栏 */
+    /* 左侧导航栏 */
     .sidebar {
-      width: 240px;
+      width: 220px;
       background: var(--bg-panel);
-      border-right: 1px solid var(--border-color);
+      border-right: 1px solid var(--border-subtle);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
     }
     .logo-container {
-      padding: 20px;
-      border-bottom: 1px solid var(--border-color);
+      height: 56px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--border-subtle);
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
+      flex-shrink: 0;
     }
     .logo-badge {
-      width: 38px;
-      height: 38px;
-      background: linear-gradient(135deg, #10b981, #06b6d4);
-      border-radius: 10px;
+      width: 32px;
+      height: 32px;
+      background: linear-gradient(135deg, #0ea5e9, #10b981);
+      border-radius: 9px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-weight: 900;
-      font-size: 18px;
+      font-weight: 800;
+      font-size: 16px;
       color: #fff;
-      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+      box-shadow: 0 4px 12px rgba(14, 165, 233, 0.28);
+      flex-shrink: 0;
     }
-    .logo-text h1 { font-size: 17px; font-weight: 700; color: #fff; }
-    .logo-text p { font-size: 11px; color: var(--text-muted); }
+    .logo-text h1 { font-size: 15px; font-weight: 700; color: #fff; letter-spacing: 0.3px; line-height: 1.2; }
+    .logo-text p { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; }
 
-    .device-pill {
-      margin: 14px 16px;
-      padding: 8px 12px;
-      background: rgba(16, 185, 129, 0.1);
-      border: 1px solid rgba(16, 185, 129, 0.3);
-      border-radius: 20px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 0.2s;
+    .nav-list { list-style: none; padding: 10px 10px 12px; flex: 1; overflow-y: auto; }
+    .nav-group-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: #64748b;
+      padding: 12px 10px 6px;
+      user-select: none;
     }
-    .device-pill:hover { background: rgba(16, 185, 129, 0.2); }
-    .status-dot {
-      width: 8px;
-      height: 8px;
-      background: #10b981;
-      border-radius: 50%;
-      box-shadow: 0 0 8px #10b981;
-      animation: pulse 2s infinite;
-    }
-    @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
-
-    .nav-list { list-style: none; padding: 8px 12px; flex: 1; overflow-y: auto; }
+    .nav-group-label:first-child { padding-top: 4px; }
     .nav-item {
-      padding: 12px 14px;
+      padding: 9px 11px;
       border-radius: 8px;
       display: flex;
       align-items: center;
-      gap: 12px;
-      font-size: 14px;
+      gap: 10px;
+      font-size: 13.5px;
       color: var(--text-muted);
       cursor: pointer;
-      transition: all 0.2s;
-      margin-bottom: 4px;
+      transition: background 0.15s, color 0.15s;
+      margin-bottom: 2px;
+      user-select: none;
     }
-    .nav-item:hover { background: rgba(255, 255, 255, 0.05); color: #fff; }
-    .nav-item.active { background: rgba(56, 189, 248, 0.15); color: var(--accent-cyan); font-weight: 600; }
-    .nav-item svg { width: 18px; height: 18px; fill: currentColor; }
+    .nav-item[hidden] { display: none; }
+    .nav-item:hover { background: rgba(255, 255, 255, 0.05); color: var(--text-main); }
+    .nav-item.active {
+      background: var(--accent-cyan-soft);
+      color: var(--accent-cyan);
+      font-weight: 600;
+      box-shadow: inset 3px 0 0 var(--accent-cyan);
+    }
+    .nav-item svg { width: 16px; height: 16px; fill: currentColor; flex-shrink: 0; opacity: 0.88; }
+    .nav-item.active svg { opacity: 1; }
 
-    .region-setting { display:flex; align-items:center; gap:12px; padding:8px 16px; font-size:13px; }
-    .sidebar-footer { padding: 16px; border-top: 1px solid var(--border-color); }
+    .sidebar-footer {
+      padding: 12px 12px 14px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #background-task-status {
+      color: var(--accent-cyan);
+      font-size: 11.5px;
+      line-height: 1.45;
+      min-height: 0;
+    }
+    #background-task-status:empty { display: none; }
     .start-btn {
       width: 100%;
-      padding: 14px;
-      background: linear-gradient(135deg, #238636, #2ea043);
+      padding: 11px 14px;
+      background: linear-gradient(135deg, #16a34a, #22c55e);
       border: none;
-      border-radius: 8px;
+      border-radius: 9px;
       color: #fff;
-      font-size: 15px;
+      font-size: 13.5px;
       font-weight: 700;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      box-shadow: 0 4px 14px rgba(35, 134, 54, 0.4);
-      transition: all 0.2s;
+      box-shadow: 0 4px 14px rgba(34, 197, 94, 0.28);
+      transition: transform 0.15s, box-shadow 0.15s, filter 0.15s;
     }
-    .start-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(35, 134, 54, 0.5); }
-    .start-btn:active { transform: translateY(1px); }
-    .start-btn.running { background: linear-gradient(135deg, #da3633, #f85149); box-shadow: 0 4px 14px rgba(218, 54, 51, 0.4); }
+    .start-btn:hover { transform: translateY(-1px); filter: brightness(1.06); box-shadow: 0 6px 18px rgba(34, 197, 94, 0.36); }
+    .start-btn:active { transform: translateY(0); }
+    .start-btn.running {
+      background: linear-gradient(135deg, #dc2626, #ef4444);
+      box-shadow: 0 4px 14px rgba(239, 68, 68, 0.32);
+    }
+
+    /* 右侧主壳层：顶栏 + 工作区 */
+    .app-shell {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      height: 56px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .topbar-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--text-muted);
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 4px 8px 4px 10px;
+    }
+    .topbar-field label { white-space: nowrap; font-weight: 500; }
+    .topbar-field .select-control {
+      border: none;
+      background: transparent;
+      padding: 2px 4px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+    .topbar-field .select-control option { background: var(--bg-panel); color: var(--text-main); }
+
+    .device-pill {
+      padding: 6px 12px;
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+      max-width: 240px;
+    }
+    .device-pill:hover { background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.5); color: #fff; }
+    .device-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      background: #10b981;
+      border-radius: 50%;
+      box-shadow: 0 0 8px #10b981;
+      animation: pulse 2s infinite;
+      flex-shrink: 0;
+    }
+    @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
+
+    .workbench-toggle {
+      padding: 6px 10px;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .workbench-toggle.active {
+      border-color: rgba(56, 189, 248, 0.45);
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent-cyan);
+    }
 
     /* 主内容区 */
     .main-container {
       flex: 1;
+      min-height: 0;
       display: flex;
       overflow: hidden;
     }
     .content-area {
       flex: 1;
-      padding: 24px;
+      min-width: 0;
+      padding: 20px 24px 32px;
       overflow-y: auto;
     }
-    .tab-content { display: none; }
-    .tab-content.active { display: block; animation: fadeIn 0.2s ease; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    .tab-content { display: none; max-width: 1120px; margin: 0 auto; }
+    .tab-content.active { display: block; animation: fadeIn 0.18s ease; }
+    #tab-battle.active { max-width: 1260px; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 
-    .section-title { font-size: 20px; font-weight: 700; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
-    .section-desc { font-size: 13px; color: var(--text-muted); margin-bottom: 20px; }
+    .page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin-bottom: 16px;
+    }
+    .section-title { font-size: 19px; font-weight: 700; color: #fff; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; letter-spacing: 0.2px; }
+    .section-desc { font-size: 12.5px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; }
+    .page-header .section-desc { margin-bottom: 0; }
+
+    /* 分段子标签栏 */
+    .subtab-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .subtab-btn {
+      padding: 6px 14px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .subtab-btn:hover { color: var(--text-main); background: rgba(255, 255, 255, 0.04); }
+    .subtab-btn.active {
+      background: var(--accent-cyan-soft);
+      color: var(--accent-cyan);
+      font-weight: 600;
+    }
+    .subtab-pane[hidden] { display: none !important; }
+
+    /* 折叠帮助说明（消除文字墙） */
+    .help-fold {
+      margin: 8px 0 12px;
+      background: rgba(56, 189, 248, 0.05);
+      border: 1px solid rgba(56, 189, 248, 0.16);
+      border-radius: 8px;
+      padding: 7px 12px;
+    }
+    .help-fold > summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent-cyan);
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .help-fold > summary::before {
+      content: '▸';
+      font-size: 11px;
+      transition: transform 0.15s;
+    }
+    .help-fold[open] > summary::before { transform: rotate(90deg); }
+    .help-fold-body {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.65;
+    }
+    .help-fold-body code {
+      background: rgba(0, 0, 0, 0.35);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--text-secondary);
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+    }
 
     /* 卡片组 */
     .card {
       background: var(--bg-card);
-      border: 1px solid var(--border-color);
-      border-radius: 12px;
-      padding: 18px 20px;
-      margin-bottom: 16px;
-      backdrop-filter: blur(8px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-sm);
     }
-    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-    .card-title { font-size: 15px; font-weight: 600; color: #fff; display: flex; align-items: center; gap: 8px; }
+    .card-accent { border-color: rgba(56, 189, 248, 0.28); }
+    .card-danger { border-color: rgba(239, 68, 68, 0.32); }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-bottom: 12px;
+    }
+    .card-title { font-size: 14.5px; font-weight: 600; color: #fff; display: flex; align-items: center; gap: 8px; }
+    .card-subtitle { font-size: 12px; color: var(--text-muted); }
+
+    /* 统一表单控件与工具条 */
+    .toolbar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .toolbar-between {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .field-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+    .select-control, .input-control, .chaldea-input {
+      background: var(--bg-input);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .select-control:focus, .input-control:focus, .chaldea-input:focus, .chaldea-textarea:focus {
+      border-color: var(--accent-cyan);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+    }
+    .input-control { min-width: 180px; }
+    .chaldea-input { flex: 1; min-width: 220px; }
 
     /* 表单与勾选框 */
     .checkbox-item {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 10px 0;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      padding: 11px 4px;
+      border-bottom: 1px solid var(--border-subtle);
       cursor: pointer;
     }
-    .checkbox-item:last-child { border-bottom: none; }
-    .checkbox-item input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent-cyan); cursor: pointer; }
-    .checkbox-label { flex: 1; font-size: 14px; }
-    .checkbox-desc { font-size: 12px; color: var(--text-muted); }
-    .first-clear-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 20px; margin:14px 0; }
-    .first-clear-control { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-    .first-clear-control label { display:inline-flex; align-items:center; gap:7px; }
-    .first-clear-control input[type="checkbox"] { width:18px; height:18px; accent-color:var(--accent-cyan); cursor:pointer; }
-    .first-clear-control input[type="number"] { width:80px; background:#0d1117; color:#fff; border:1px solid var(--border-color); border-radius:6px; padding:6px 9px; }
-    .first-clear-control :disabled { opacity:.45; cursor:not-allowed; }
+    .checkbox-item:last-child { border-bottom: none; padding-bottom: 4px; }
+    .checkbox-item input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent-cyan); cursor: pointer; flex-shrink: 0; }
+    .checkbox-label { flex: 1; min-width: 0; font-size: 13.5px; color: var(--text-main); }
+    .checkbox-desc { font-size: 12px; color: var(--text-muted); line-height: 1.55; margin-top: 2px; }
+
+    .first-clear-controls {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 18px;
+      margin: 12px 0;
+      padding: 12px 14px;
+      background: rgba(11, 15, 23, 0.45);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+    }
+    .first-clear-control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+    .first-clear-control label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+    .first-clear-control input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent-cyan); cursor: pointer; }
+    .first-clear-control input[type="number"] {
+      width: 76px;
+      background: var(--bg-input);
+      color: #fff;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 13px;
+    }
+    .first-clear-control :disabled { opacity: .45; cursor: not-allowed; }
+
+    .stat-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .stat-box {
+      padding: 12px 14px;
+      background: rgba(11, 15, 23, 0.5);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+    }
+    .stat-box.is-green { background: rgba(34, 197, 94, 0.1); border-color: rgba(34, 197, 94, 0.3); }
+    .stat-box.is-cyan { background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.3); }
+    .stat-label { font-size: 11.5px; color: var(--text-muted); margin-bottom: 3px; }
+    .stat-value { font-size: 20px; font-weight: 800; }
+
     .manual-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
     .manual-slot { padding:12px; border:1px solid var(--border-color); border-radius:8px; min-width:0; }
     .manual-slot select,.manual-slot input[type="search"],.manual-slot input[type="text"] { width:100%; box-sizing:border-box; margin:4px 0; }
-    .manual-slot input,.manual-toolbar input,.manual-action input { background:#0d1117; color:#fff; border:1px solid var(--border-color); border-radius:5px; padding:6px; }
-    .manual-small { width:60px; }
+    .manual-slot input,.manual-toolbar input,.manual-action input { background:var(--bg-input); color:#fff; border:1px solid var(--border-color); border-radius:6px; padding:6px 9px; font-size:13px; }
+    .manual-small { width:64px; }
     .manual-toolbar,.manual-action { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; }
-    .manual-action { border-top:1px solid var(--border-color); padding-top:10px; }
+    .manual-action { border-top:1px solid var(--border-subtle); padding-top:10px; }
     .manual-action .select-control { max-width:140px; }
     .manual-row-text { font-size:12px; color:var(--text-muted); white-space:pre-wrap; line-height:1.6; }
-    #manual-result { white-space:pre-wrap; line-height:1.8; font-size:13px; }
+    #manual-result { white-space:pre-wrap; line-height:1.75; font-size:13px; }
 
     /* FGO 手动编队与 3+3 阵容卡片样式 */
-    .manual-roster-board { display:flex; flex-direction:column; gap:16px; margin:12px 0; }
+    .manual-roster-board { display:flex; flex-direction:column; gap:14px; margin:12px 0; }
     .fgo-roster-section { display:flex; flex-direction:column; gap:8px; }
-    .fgo-roster-section-header { font-size:13px; font-weight:700; color:#e5cf8a; letter-spacing:1px; display:flex; align-items:center; gap:8px; }
+    .fgo-roster-section-header { font-size:12.5px; font-weight:700; color:#e5cf8a; letter-spacing:0.8px; display:flex; align-items:center; gap:8px; }
     .fgo-roster-section-header::before { content:''; display:inline-block; width:4px; height:14px; background:#e5cf8a; border-radius:2px; }
-    .fgo-roster-group { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+    .fgo-roster-group { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
     @media(max-width:960px) {
       .fgo-roster-group { gap:8px; }
       .fgo-roster-slot .fgo-portrait-card { flex-direction:column; align-items:flex-start; }
@@ -195,27 +492,27 @@
     @media(max-width:620px) { .fgo-roster-group { grid-template-columns:1fr; } }
 
     .fgo-roster-slot {
-      background:linear-gradient(180deg,#0f2438 0%,#163248 50%,#0c1b2a 100%);
-      border:1px solid #3d6582;
-      border-radius:8px;
+      background:linear-gradient(180deg,#112438 0%,#163047 50%,#0d1b2a 100%);
+      border:1px solid #355a78;
+      border-radius:9px;
       padding:10px 12px;
       display:flex;
       flex-direction:column;
       gap:8px;
       min-width:0;
-      box-shadow:0 4px 12px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(255,255,255,0.05);
+      box-shadow:0 4px 12px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(255,255,255,0.04);
       transition:border-color .15s;
     }
-    .fgo-roster-slot:hover { border-color:#659bc0; }
-    .fgo-roster-slot.is-support { border-color:#d4983b; background:linear-gradient(180deg,#1c261e 0%,#243a2d 50%,#111e17 100%); }
+    .fgo-roster-slot:hover { border-color:#5f95ba; }
+    .fgo-roster-slot.is-support { border-color:#d4983b; background:linear-gradient(180deg,#1b281e 0%,#233a2c 50%,#111e17 100%); }
 
     .fgo-slot-header { display:flex; justify-content:space-between; align-items:center; gap:6px; min-width:0; }
     .fgo-slot-index-wrap { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; }
     .fgo-slot-num { font-weight:700; color:#fff; }
     .fgo-slot-pos { font-size:11px; color:#8fa9be; }
     .fgo-badge { display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; letter-spacing:0.5px; }
-    .fgo-badge-support { background:#c67d15; color:#fff; text-shadow:0 1px 2px #000; box-shadow:0 0 6px rgba(198,125,21,0.5); }
-    .fgo-badge-custom { background:#7c3aed; color:#fff; text-shadow:0 1px 2px #000; box-shadow:0 0 6px rgba(124,58,237,0.5); }
+    .fgo-badge-support { background:#c67d15; color:#fff; text-shadow:0 1px 2px #000; }
+    .fgo-badge-custom { background:#7c3aed; color:#fff; text-shadow:0 1px 2px #000; }
 
     .fgo-slot-train-btn {
       padding:2px 8px;
@@ -227,13 +524,13 @@
       cursor:pointer;
       transition:all .15s;
     }
-    .fgo-slot-train-btn:hover { background:rgba(229,207,138,0.3); color:#fff; }
+    .fgo-slot-train-btn:hover { background:rgba(229,207,138,0.28); color:#fff; }
 
     .fgo-portrait-card {
       display:flex;
       align-items:center;
       gap:10px;
-      background:rgba(6,16,28,0.6);
+      background:rgba(6,16,28,0.58);
       border:1px solid #284661;
       border-radius:6px;
       padding:6px 8px;
@@ -247,13 +544,13 @@
     .fgo-portrait-card:hover {
       background:rgba(18,38,60,0.85);
       border-color:#e5cf8a;
-      box-shadow:0 0 10px rgba(229,207,138,0.25);
+      box-shadow:0 0 10px rgba(229,207,138,0.2);
     }
     .fgo-portrait-card.empty { border-style:dashed; border-color:#345774; opacity:.85; }
     .fgo-portrait-card.empty:hover { opacity:1; border-color:#58a6ff; }
 
-    .fgo-portrait-thumb { width:58px; height:58px; flex-shrink:0; border:2px solid #e5cf8a; border-radius:6px; overflow:hidden; background:#071320; }
-    .fgo-ce-thumb { width:44px; height:44px; flex-shrink:0; border:1px solid #8eacbd; border-radius:4px; overflow:hidden; background:#071320; }
+    .fgo-portrait-thumb { width:56px; height:56px; flex-shrink:0; border:2px solid #e5cf8a; border-radius:6px; overflow:hidden; background:#071320; }
+    .fgo-ce-thumb { width:42px; height:42px; flex-shrink:0; border:1px solid #8eacbd; border-radius:4px; overflow:hidden; background:#071320; }
     .fgo-portrait-meta { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
     .fgo-portrait-name { font-size:13px; font-weight:600; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .fgo-portrait-stats { font-size:11px; color:#e5cf8a; font-family:Georgia,serif; }
@@ -267,7 +564,7 @@
       width:calc(100vw - 32px);
       max-height:85vh;
       border:1px solid #527a99;
-      border-radius:10px;
+      border-radius:12px;
       background:#0e1d2c;
       color:var(--text-main);
       box-shadow:0 20px 60px rgba(0,0,0,0.85), inset 0 0 0 1px #1a3854;
@@ -328,11 +625,11 @@
 
     .fgo-dialog-pagination { display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:6px; border-top:1px solid #203e58; font-size:12px; }
     .fgo-dialog-unequip-bar { margin-bottom:4px; }
-    .btn-unequip { width:100%; padding:8px; background:rgba(218,54,51,0.15); border:1px solid rgba(218,54,51,0.5); color:#f85149; border-radius:6px; cursor:pointer; }
-    .btn-unequip:hover { background:rgba(218,54,51,0.25); color:#fff; }
+    .btn-unequip { width:100%; padding:8px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#fca5a5; border-radius:6px; cursor:pointer; }
+    .btn-unequip:hover { background:rgba(239,68,68,0.25); color:#fff; }
 
     .fgo-editor-note { font-size:12px; color:#8fa9be; background:rgba(56,189,248,0.08); border-left:3px solid #38bdf8; padding:8px 12px; border-radius:0 4px 4px 0; }
-    .fgo-editor-error { font-size:12px; color:#ff7b72; background:rgba(218,54,51,0.15); border:1px solid rgba(218,54,51,0.4); padding:8px 12px; border-radius:4px; }
+    .fgo-editor-error { font-size:12px; color:#fca5a5; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.4); padding:8px 12px; border-radius:4px; }
     .fgo-editor-section { background:rgba(6,16,28,0.4); border:1px solid #22435f; border-radius:6px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
     .fgo-editor-section-title { font-size:12px; font-weight:700; color:#e5cf8a; letter-spacing:0.5px; }
     .fgo-editor-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:10px; }
@@ -363,118 +660,149 @@
     #interactive-history button { display:block; text-align:left; width:100%; margin:4px 0; white-space:normal; }
     #interactive-history .current-step { border:1px solid #38bdf8; color:#38bdf8; }
     #interactive-message { white-space:pre-wrap; font-size:13px; line-height:1.7; margin:10px 0; }
-    @media(max-width:900px) { .battlefield-grid { grid-template-columns:1fr; } }
-    @media(max-width:900px) { .manual-grid { grid-template-columns:1fr; } }
-    @media(max-width:760px) { .first-clear-controls { grid-template-columns:1fr; } }
 
-    .select-control {
-      background: #0d1117;
-      border: 1px solid var(--border-color);
-      color: #fff;
-      padding: 6px 10px;
-      border-radius: 6px;
-      font-size: 13px;
-      outline: none;
-    }
-
-    /* 右侧视讯与工作台 */
+    /* 右侧视讯与工作台（支持折叠） */
     .workbench {
-      width: 420px;
+      width: 360px;
       background: var(--bg-panel);
-      border-left: 1px solid var(--border-color);
+      border-left: 1px solid var(--border-subtle);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
     }
+    .main-container.workbench-collapsed > .workbench { display: none; }
     .preview-box {
-      padding: 16px;
-      border-bottom: 1px solid var(--border-color);
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-subtle);
     }
     .preview-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
       margin-bottom: 10px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
+      color: var(--text-secondary);
     }
     .screen-img {
       width: 100%;
       aspect-ratio: 16 / 9;
-      background: #000;
+      background: #06090f;
       border-radius: 8px;
-      border: 1px solid var(--border-color);
+      border: 1px solid var(--border-subtle);
       object-fit: contain;
       display: block;
+    }
+    #preview-status {
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 28px 12px;
+      text-align: center;
+      background: rgba(6, 9, 15, 0.7);
+      border: 1px dashed var(--border-subtle);
+      border-radius: 8px;
     }
 
     .log-box {
       flex: 1;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      padding: 16px;
+      padding: 14px 16px;
       overflow: hidden;
     }
     .log-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       margin-bottom: 8px;
-      font-size: 13px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+    .log-header-actions { display: flex; align-items: center; gap: 8px; }
+    .status-badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--text-muted);
       font-weight: 600;
     }
     .log-terminal {
       flex: 1;
-      background: #090d13;
-      border: 1px solid var(--border-color);
+      background: #080c13;
+      border: 1px solid var(--border-subtle);
       border-radius: 8px;
-      padding: 12px;
-      font-family: Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.5;
+      padding: 10px 12px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 11.5px;
+      line-height: 1.55;
       overflow-y: auto;
-      color: #c9d1d9;
+      color: #cbd5e1;
     }
     .log-line { margin-bottom: 4px; word-break: break-all; }
-    .log-time { color: var(--text-muted); margin-right: 6px; }
-    .log-info { color: #58a6ff; }
-    .log-success { color: #3fb950; font-weight: 600; }
-    .log-error { color: #f85149; font-weight: 600; }
+    .log-time { color: #64748b; margin-right: 6px; }
+    .log-info { color: #60a5fa; }
+    .log-success { color: #4ade80; font-weight: 600; }
+    .log-error { color: #f87171; font-weight: 600; }
 
     /* 按钮组 */
     .btn {
-      padding: 8px 14px;
-      border-radius: 6px;
+      padding: 7px 13px;
+      border-radius: 7px;
       border: 1px solid var(--border-color);
-      background: rgba(255, 255, 255, 0.05);
-      color: #fff;
-      font-size: 13px;
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-main);
+      font-size: 12.5px;
+      font-weight: 500;
       cursor: pointer;
-      transition: all 0.2s;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
     }
-    .btn:hover { background: rgba(255, 255, 255, 0.1); }
-    .btn-primary { background: var(--accent-cyan); color: #000; font-weight: 600; border: none; }
-    .btn-primary:hover { background: #7dd3fc; }
+    .btn:hover { background: rgba(255, 255, 255, 0.09); border-color: var(--border-strong); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
+    .btn-primary {
+      background: var(--accent-cyan);
+      color: #071320;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+    .btn-primary:hover { background: #7dd3fc; border-color: transparent; }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.25); color: #fff; border-color: #ef4444; }
 
     /* 从者与周常卡片 */
-    .grid-supports { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .grid-supports { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
     .support-card {
-      background: rgba(0, 0, 0, 0.25);
-      border: 1px solid var(--border-color);
-      border-radius: 8px;
-      padding: 12px;
+      background: rgba(11, 15, 23, 0.55);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      padding: 11px 10px;
       text-align: center;
     }
-    .support-nick { font-weight: 700; font-size: 14px; color: var(--accent-cyan); margin-bottom: 4px; }
-    .support-skills { font-size: 12px; color: #fff; }
+    .support-nick { font-weight: 700; font-size: 13.5px; color: var(--accent-cyan); margin-bottom: 4px; }
+    .support-skills { font-size: 12px; color: var(--text-main); }
     .support-append { font-size: 11px; color: var(--accent-green); margin-top: 4px; }
 
     .route-item {
       display: flex;
       justify-content: space-between;
+      align-items: center;
       padding: 10px 12px;
-      background: rgba(0, 0, 0, 0.2);
-      border-radius: 6px;
+      background: rgba(11, 15, 23, 0.5);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
       margin-bottom: 6px;
       font-size: 13px;
     }
@@ -483,27 +811,16 @@
     .chaldea-acquire-header { flex-wrap: wrap; gap: 8px; }
     .chaldea-acquire-badge { font-size: 12px; color: var(--text-muted); word-break: break-word; line-height: 1.5; }
     .chaldea-acquire-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-    .chaldea-input {
-      flex: 1;
-      min-width: 220px;
-      background: #0d1117;
-      border: 1px solid var(--border-color);
-      color: #fff;
-      padding: 7px 10px;
-      border-radius: 6px;
-      font-size: 13px;
-      outline: none;
-    }
-    .chaldea-input:focus, .chaldea-textarea:focus { border-color: var(--accent-cyan); }
+    .chaldea-acquire-row:last-child { margin-bottom: 0; }
     .chaldea-textarea {
       width: 100%;
       min-height: 110px;
       resize: vertical;
-      background: #0d1117;
+      background: var(--bg-input);
       border: 1px solid var(--border-color);
       color: #fff;
       padding: 10px;
-      border-radius: 6px;
+      border-radius: 7px;
       font-family: Consolas, monospace;
       font-size: 12px;
       line-height: 1.5;
@@ -513,11 +830,11 @@
     .chaldea-details {
       margin-top: 12px;
       padding-top: 10px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      border-top: 1px solid var(--border-subtle);
     }
     .chaldea-details > summary {
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       color: var(--accent-cyan);
       user-select: none;
@@ -527,16 +844,16 @@
       font-size: 12px;
       line-height: 1.6;
       padding: 8px 10px;
-      border-radius: 6px;
-      background: rgba(0, 0, 0, 0.25);
-      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      background: rgba(11, 15, 23, 0.55);
+      border: 1px solid var(--border-subtle);
       color: var(--text-muted);
       margin-top: 8px;
       white-space: pre-wrap;
       word-break: break-word;
     }
-    .chaldea-feedback.is-error { color: #ff7b72; border-color: rgba(248, 81, 73, 0.45); background: rgba(218, 54, 51, 0.12); }
-    .chaldea-feedback.is-success { color: #3fb950; border-color: rgba(63, 185, 80, 0.45); background: rgba(35, 134, 54, 0.12); }
+    .chaldea-feedback.is-error { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.12); }
+    .chaldea-feedback.is-success { color: #4ade80; border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.12); }
     .chaldea-source-tag {
       font-size: 12px;
       color: var(--accent-amber);
@@ -551,566 +868,781 @@
       gap: 6px;
       margin: 10px 0;
       padding: 10px;
-      background: rgba(0, 0, 0, 0.22);
-      border: 1px solid var(--border-color);
-      border-radius: 6px;
+      background: rgba(11, 15, 23, 0.5);
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
     }
+
+    .pre-panel {
+      white-space: pre-wrap;
+      font-size: 12.5px;
+      line-height: 1.75;
+      color: var(--text-secondary);
+      background: rgba(11, 15, 23, 0.45);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-top: 10px;
+    }
+    .link-subtle {
+      font-size: 12.5px;
+      color: var(--accent-cyan);
+      text-decoration: none;
+    }
+    .link-subtle:hover { text-decoration: underline; }
+
+    @media(max-width:1100px) {
+      .workbench { width: 310px; }
+      .content-area { padding: 16px 18px 28px; }
+    }
+    @media(max-width:900px) {
+      .battlefield-grid, .manual-grid { grid-template-columns: 1fr; }
+      .topbar { padding: 0 12px; }
+    }
+    @media(max-width:760px) { .first-clear-controls { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
 
-  <!-- 侧边栏 -->
+  <!-- 左侧分组导航栏 -->
   <aside class="sidebar">
     <div class="logo-container">
       <div class="logo-badge">M</div>
       <div class="logo-text">
         <h1>FGO MAA</h1>
-        <p>v1.0.0-preview.20261105</p>
+        <p>v1.0.0-preview.20261206</p>
       </div>
     </div>
 
-    <div class="region-setting">
-    <label for="region-select">游戏区服</label>
-    <select class="select-control" id="region-select" aria-label="游戏区服">
-      <option value="CN">国服</option>
-      <option value="JP">日服</option>
-    </select>
-  </div>
-    <div class="region-setting" style="padding-top:0;">
-    <label for="active-account-select">当前账号</label>
-    <select class="select-control" id="active-account-select" aria-label="当前操作账号" style="max-width:140px;">
-      <option value="">默认档案</option>
-    </select>
-  </div>
-
-    <div id="background-task-status" role="status" style="margin:0 16px;color:var(--accent-cyan);font-size:12px;line-height:1.5;"></div>
-
-    <!-- 设备状态指示 -->
-    <div class="device-pill" onclick="switchTab('settings'); refreshDevices()" title="选择或刷新设备">
-      <div class="status-dot"></div>
-      <span id="device-label">正在连接模拟器...</span>
-    </div>
-
-    <!-- 导航标签 -->
     <ul class="nav-list">
-      <li class="nav-item active" onclick="switchTab('daily')">
+      <li class="nav-group-label">自动化任务</li>
+      <li class="nav-item active" data-tab="daily" onclick="switchTab('daily')">
         <svg viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V9h14v11z"/></svg>
-        一键日常 (Daily)
+        一键日常
       </li>
-      <li class="nav-item" onclick="switchTab('weekly')">
+      <li class="nav-item" data-tab="weekly" onclick="switchTab('weekly')">
         <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
-        智能周常 (Weekly)
+        智能周常
       </li>
-      <li class="nav-item" onclick="switchTab('quests')">
+      <li class="nav-item" data-tab="quests" onclick="switchTab('quests')">
         <svg viewBox="0 0 24 24"><path d="M4 3h16v18H4V3zm3 4v2h10V7H7zm0 4v2h10v-2H7zm0 4v2h7v-2H7z"/></svg>
-        自动推关 (Quests)
+        自动推关
       </li>
-      <li class="nav-item" onclick="switchTab('battle')">
-        <svg viewBox="0 0 24 24"><path d="M4 3h16v18H4V3zm3 4v2h10V7H7zm0 4v2h10v-2H7zm0 4v2h7v-2H7z"/></svg>
+      <li class="nav-item" id="event-entry" data-tab="event" onclick="switchTab('event')" hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z"/></svg>
+        活动关卡推进
+      </li>
+
+      <li class="nav-group-label">模拟与编队</li>
+      <li class="nav-item" data-tab="battle" onclick="switchTab('battle')">
+        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm0-13a5 5 0 1 0 5 5 5 5 0 0 0-5-5zm0 8a3 3 0 1 1 3-3 3 3 0 0 1-3 3z"/></svg>
         关卡模拟与作战
       </li>
-      <li class="nav-item" onclick="switchTab('teams')">
+      <li class="nav-item" data-tab="teams" onclick="switchTab('teams')">
         <svg viewBox="0 0 24 24"><path d="M14 6l-3.75 5 2.85 3.8-1.6 1.2C9.81 13.75 7 10 7 10l-6 8h22L14 6z"/></svg>
-        3T 战斗预设 (Combat)
+        3T 战斗预设
       </li>
-      <li class="nav-item" onclick="switchTab('chaldea')">
+
+      <li class="nav-group-label">数据与系统</li>
+      <li class="nav-item" data-tab="chaldea" onclick="switchTab('chaldea')">
         <svg viewBox="0 0 24 24"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg>
-        迦勒底从者库 (Chaldea)
+        迦勒底从者库
       </li>
-      <li class="nav-item" onclick="switchTab('accounts')">
+      <li class="nav-item" data-tab="accounts" onclick="switchTab('accounts')">
         <svg viewBox="0 0 24 24"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
-        多账号管理 (Accounts)
+        多账号管理
       </li>
-      <li class="nav-item" onclick="switchTab('settings')">
+      <li class="nav-item" data-tab="settings" onclick="switchTab('settings')">
         <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
-        设置与连接 (Settings)
+        设置与连接
       </li>
     </ul>
 
-    <button type="button" id="event-entry" class="btn" style="margin:0 16px" onclick="switchTab('event')" hidden>活动关卡推进</button>
-    <!-- 底部悬浮控制按键 -->
-    <a href="/accounts.html" target="_blank" rel="noopener" style="color:var(--accent-cyan);padding:12px 20px">多账号挂机</a>
     <div class="sidebar-footer">
+      <div id="background-task-status" role="status"></div>
       <button class="start-btn" id="main-action-btn" onclick="triggerMainAction()">
-        <svg style="width: 20px; height: 20px;" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+        <svg style="width: 17px; height: 17px;" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
         <span id="main-btn-text">一键启动日常</span>
       </button>
     </div>
   </aside>
 
-  <!-- 中间主要操作区 -->
-  <main class="main-container">
-    <div class="content-area">
-
-      <section id="tab-event" class="tab-content">
-        <h2 class="section-title">日服活动关卡推进</h2>
-        <p>从当前手机画面接续剧情和战斗。当前账号的任务日志会同步显示在右侧运行控制台。</p>
-        <label for="event-quest">活动关卡阶段</label>
-        <select id="event-quest" class="select-control"><option value="">仅推进剧情</option></select>
-        <label><input type="checkbox" id="event-fruit"> AP 不足时使用黄金果实</label>
-        <label><input type="checkbox" id="event-follow"> 从所选阶段继续首通后续活动关卡</label>
-        <button type="button" class="btn btn-primary" onclick="startJpEvent()">模拟并推进</button>
-        <button type="button" class="btn" onclick="startJpEvent(true)">撤退当前所选关卡</button>
-        <div id="event-feedback" role="status"></div>
-      </section>
-      <!-- Tab 1: 一键日常 -->
-      <div id="tab-daily" class="tab-content active">
-        <h2 class="section-title">📅 一键日常自动化配置</h2>
-        <p class="section-desc">串联剧情常驻卡池每日免费单抽、免费友情十连、3 次 AP 副本及每日 30 绿方块奖励一键领取。</p>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">日常任务执行清单</span>
-          </div>
-          <div class="checkbox-item">
-            <input type="checkbox" id="daily-story-summon" checked>
-            <div class="checkbox-label">
-              <div>每日剧情常驻卡池免费单抽</div>
-              <div class="checkbox-desc">导航至常驻剧情卡池抽取每日免费 1 次圣晶石召唤并跳过动画</div>
-            </div>
-          </div>
-          <div class="checkbox-item">
-            <input type="checkbox" id="daily-fp" checked>
-            <div class="checkbox-label">
-              <div>每日免费友情召唤 (10连)</div>
-              <div class="checkbox-desc">导航至友情点卡池抽取每日免费 10 次召唤并跳过动画</div>
-            </div>
-          </div>
-          <div class="checkbox-item">
-            <input type="checkbox" id="daily-quest" checked>
-            <div class="checkbox-label">
-              <div>每日体力消耗 (完成日常 3 次打本)</div>
-              <div class="checkbox-desc">指定关卡有 AP 减免时刷该关卡；否则改刷最低 AP 自由关卡，共 3 次</div>
-            </div>
-            <select class="select-control" id="daily-quest-type" onchange="loadAutoTeam(this.value)">
-              <option value="daily_qp_extreme">打开宝物库之门 (QP极级 - 敌方:术阶)</option>
-              <option value="daily_exp_extreme">种火收集 (极级狗粮 - 敌方:狂/混合)</option>
-              <option value="daily_training_saber">剑之修炼场 (极级 - 敌方:剑阶)</option>
-              <option value="daily_training_archer">弓之修炼场 (极级 - 敌方:弓阶)</option>
-              <option value="daily_training_lancer">枪之修炼场 (极级 - 敌方:枪阶)</option>
-              <option value="daily_training_rider">骑之修炼场 (极级 - 敌方:骑阶)</option>
-              <option value="daily_training_caster">术之修炼场 (极级 - 敌方:术阶)</option>
-              <option value="daily_training_assassin">杀之修炼场 (极级 - 敌方:杀阶)</option>
-              <option value="daily_training_berserker">狂之修炼场 (极级 - 敌方:狂阶)</option>
-            </select>
-          </div>
-          <div class="checkbox-item">
-            <input type="checkbox" id="daily-reward" checked>
-            <div class="checkbox-label">
-              <div>一键领取每日御主任务奖励</div>
-              <div class="checkbox-desc">自动前往御主任务面板一键领取 30 个魔术方块(绿方块)</div>
-            </div>
-          </div>
+  <!-- 右侧主壳层：顶部上下文栏 + 内容与工作台 -->
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="topbar-field">
+          <label for="region-select">区服</label>
+          <select class="select-control" id="region-select" aria-label="游戏区服">
+            <option value="CN">国服</option>
+            <option value="JP">日服</option>
+          </select>
         </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">🧠 智能自配队引擎 (随目标关卡敌方职阶与账号拐练度实时变阵)</span>
-            <div style="display: flex; gap: 6px;">
-              <button class="btn btn-primary" style="padding: 4px 10px; font-size: 12px;" onclick="switchTab('chaldea')">📡 抓包 / 采集账户</button>
-              <button class="btn" style="padding: 4px 10px; font-size: 12px;" onclick="document.getElementById('chaldea-file-input').click()">📂 导入 JSON/HAR</button>
-            </div>
-          </div>
-          <div id="daily-auto-team-preview" style="font-size: 13px; color: var(--text-muted); line-height: 1.7;">
-            正在根据账户数据与当前目标关卡计算最优配队...
-          </div>
+        <div class="topbar-field">
+          <label for="active-account-select">账号</label>
+          <select class="select-control" id="active-account-select" aria-label="当前操作账号" style="max-width:160px;">
+            <option value="">默认档案</option>
+          </select>
         </div>
       </div>
-
-      <!-- Tab 2: 智能周常 -->
-      <div id="tab-weekly" class="tab-content">
-        <h2 class="section-title">🧭 智能周常最少 AP 规划器</h2>
-        <p class="section-desc">基于 Atlas Academy 解包关卡库，采用运筹学整数线性规划 (ILP) 求解全局耗费 AP 最少的周常通关方案。</p>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">本周御主任务目标</span>
-            <div style="display: flex; gap: 8px;">
-              <button class="btn btn-primary" onclick="solveWeekly(true)">📸 实机 OCR 扫描并求解</button>
-              <button class="btn" onclick="solveWeekly(false)">一键使用标准预设</button>
-            </div>
-          </div>
-          <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
-            支持点击【📸 实机 OCR 扫描并求解】自动导航到游戏内任务面板，利用 RapidOCR 识别本周任务并 10ms 输出最低 AP 路线！
-          </div>
-          <div id="weekly-plan-results" style="display: none;">
-            <div style="display: flex; gap: 16px; margin-bottom: 14px;">
-              <div style="padding: 10px 16px; background: rgba(35, 134, 54, 0.2); border-radius: 8px; border: 1px solid rgba(35, 134, 54, 0.4);">
-                <div style="font-size: 11px; color: var(--text-muted);">最优总消耗 AP</div>
-                <div style="font-size: 20px; font-weight: 800; color: #3fb950;" id="plan-total-ap">16 AP</div>
-              </div>
-              <div style="padding: 10px 16px; background: rgba(56, 189, 248, 0.2); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.4);">
-                <div style="font-size: 11px; color: var(--text-muted);">总战斗场次</div>
-                <div style="font-size: 20px; font-weight: 800; color: var(--accent-cyan);" id="plan-total-runs">3 场</div>
-              </div>
-            </div>
-            <div id="plan-routes-list"></div>
-            <button class="btn btn-primary" style="margin-top: 14px; width: 100%; padding: 12px;" onclick="runWeekly()">一键执行此周常方案 (自动导航打本+领石头)</button>
-          </div>
+      <div class="topbar-right">
+        <div class="device-pill" onclick="switchTab('settings'); refreshDevices()" title="点击切换或刷新设备">
+          <div class="status-dot"></div>
+          <span id="device-label">正在连接模拟器...</span>
         </div>
+        <button type="button" id="workbench-toggle-btn" class="btn workbench-toggle active" onclick="toggleWorkbench()" title="展开或收起右侧监控与控制台">
+          监控面板
+        </button>
       </div>
+    </header>
 
-      <!-- Tab 3: 3T 战斗预设 -->
-      <div id="tab-quests" class="tab-content">
-        <h2 class="section-title">🧭 自动推关</h2>
-        <p class="section-desc">自选关卡队列，按敌人配置和账号练度配队，模拟通过后自动编队、核对礼装并战斗。</p>
-        <label>目标设备 <select id="quest-device" class="select-control" aria-label="目标设备" onchange="loadFirstClearCandidates()"></select></label>
-        <div class="card" style="margin-top:16px">
-          <div class="card-title">自由、活动与强化关卡 · 自动首通</div>
-          <p class="section-desc">选择全部已适配章节时，按实机橙色数字角标逐层进入章节和地点，匹配准确关卡后模拟配队；指定章节时按AP从低到高选关。每阶段核对实机进度，重新模拟、配队、装备并战斗，整关完成后再选下一关。关卡数量可填写任意正整数，取消勾选即不限关数。苹果恢复默认关闭；赤铜按当前关卡的AP缺口一次选足个数，受本次道具个数上限和AP预算限制。上限或库存不足以补足时停止，不消耗不足的一批。</p>
-          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px">
-            <label>章节 <select id="first-clear-war" class="select-control" onchange="loadFirstClearCandidates()"><option value="">全部已适配章节</option></select></label>
-          </div>
-          <div class="first-clear-controls" id="first-clear-controls">
-            <div class="first-clear-control">
-              <label><input id="first-clear-limit-enabled" type="checkbox" checked onchange="updateFirstClearControls()"> 最多完成</label>
-              <input id="first-clear-limit" type="number" min="1" step="1" value="3" aria-label="首通关卡数量"><span>关</span>
-              <span id="first-clear-limit-off" class="checkbox-desc" hidden>不限关数</span>
-            </div>
-            <div class="first-clear-control">
-              <label><input id="first-clear-ap-enabled" type="checkbox" checked onchange="updateFirstClearControls()"> AP预算</label>
-              <input id="first-clear-ap" type="number" min="1" max="999" value="100" aria-label="首通AP预算">
-              <span id="first-clear-ap-off" class="checkbox-desc" hidden>不限AP预算</span>
-            </div>
-            <div class="first-clear-control">
-              <label><input id="first-clear-refill-enabled" type="checkbox" onchange="updateFirstClearControls()"> 体力恢复</label>
-              <select id="first-clear-apple" class="select-control" disabled aria-label="苹果种类"><option value="bronze">赤铜苹果（10 AP）</option><option value="blue">青铜苹果（40 AP）</option><option value="silver">白银苹果（半管AP）</option><option value="gold">黄金苹果（一管AP）</option></select>
-            </div>
-            <div class="first-clear-control">
-              <label><input id="first-clear-apples-enabled" type="checkbox" checked disabled onchange="updateFirstClearControls()"> 最多使用</label>
-              <input id="first-clear-apples" type="number" min="1" max="999" value="1" disabled aria-label="苹果使用上限"><span>个</span>
-              <span id="first-clear-apples-off" class="checkbox-desc" hidden>不限果实个数</span>
-            </div>
-          </div>
-          <p class="checkbox-desc">取消勾选某个上限即不限。AP预算关闭后仍检查实际体力；体力不足且无法恢复时停止。开关按开始任务时的设置生效。</p>
-          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px">
-            <button class="btn" onclick="loadFirstClearCandidates()">刷新候选</button>
-            <button class="btn btn-primary" onclick="startFirstClear()">开始自动首通</button>
-            <button class="btn" onclick="startEnhancementFirstClear()">强化关卡 · 从顶部清完</button>
-          </div>
-          <div id="first-clear-candidates" style="white-space:pre-wrap;font-size:13px;line-height:1.7;margin-top:12px">正在读取首通候选…</div>
-        </div>
-        <div class="card">
-          <div class="card-title">添加关卡</div>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
-            <button id="quest-sync-button" class="btn" onclick="refreshQuestDatabase()">全量刷新关卡库</button>
-            <span id="quest-sync-status" style="font-size:12px;color:var(--text-muted)">正在读取关卡库状态…</span>
-          </div>
-          <p class="section-desc" style="margin-top:10px">目录每24小时检查国服关卡更新。已适配的自由关卡、日常本和万圣节2026普通活动本均可加入队列。自由关卡首通进度由上方“自动首通”管理，活动剧情需先手动解锁。实机关卡未开放、体力不足或验证失败时停止。</p>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
-            <select id="quest-kind" class="select-control" aria-label="关卡类型" onchange="filterQuestChoices()">
-              <option value="all">全部类型</option><option value="free">自由关卡</option><option value="daily">日常本</option><option value="main">主线剧情</option><option value="event">活动关卡</option>
-            </select>
-            <label style="font-size:13px"><input type="checkbox" id="quest-supported-only" onchange="filterQuestChoices()"> 仅显示可自动作战关卡</label>
-            <input id="quest-search" class="input-control" placeholder="搜索章节、地点、关卡、等级或 ID" oninput="filterQuestChoices()" aria-label="搜索关卡">
-            <select id="quest-choice" class="select-control" aria-label="选择关卡" style="max-width:100%"></select>
-            <input id="quest-runs" class="input-control" type="number" min="1" max="100" value="1" aria-label="关卡次数" style="width:80px">
-            <button class="btn btn-primary" onclick="addQuestToQueue()">加入队列</button>
-          </div>
-          <div id="quest-matches" style="font-size:12px;color:var(--text-muted);margin-top:10px"></div>
-          <div id="quest-queue" style="margin-top:16px"></div>
-          <div style="display:flex;gap:10px;margin-top:16px">
-            <button class="btn" onclick="startQuestQueue(true)">仅模拟预览</button>
-            <button class="btn btn-primary" onclick="startQuestQueue(false)">开始自动作战</button>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-title">执行进度与方案</div>
-          <div id="quest-progress" style="white-space:pre-wrap;font-size:13px;line-height:1.8;margin-top:12px">请添加关卡；可先进行模拟预览，预览不会操作游戏。</div>
-        </div>
-      </div>
+    <main class="main-container" id="main-container">
+      <div class="content-area">
 
-      <div id="tab-battle" class="tab-content">
-        <h2 class="section-title">🎯 关卡模拟与作战</h2>
-        <p class="section-desc">选定关卡，按当前已导入账号的角色练度、强化状态和礼装进行配队模拟。默认仅模拟；勾选自动跳转后才导航、编队、装备并战斗。助战需要实机找到符合方案的角色。</p>
-        <div class="manual-toolbar"><label>配队模式 <select id="battle-mode" class="select-control" onchange="changeBattlePlanningMode()"><option value="auto">自动推荐配队</option><option value="manual">手动选择与模拟</option><option value="interactive">逐步战斗与录制</option></select></label></div>
-        <div class="card">
-          <div class="card-title">选择目标关卡</div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
-            <select id="battle-kind" class="select-control" aria-label="模拟关卡类型" onchange="filterBattleChoices()"><option value="all">全部类型</option><option value="free">自由关卡</option><option value="daily">日常本</option><option value="event">活动关卡</option></select>
-            <input id="battle-search" class="input-control" placeholder="搜索章节、地点、关卡、等级或 ID" aria-label="搜索模拟关卡" oninput="filterBattleChoices()">
-            <button class="btn" onclick="loadBattleCatalog()">刷新目录与账号状态</button>
-            <select id="battle-choice" class="select-control" style="max-width:100%" aria-label="模拟目标关卡" onchange="updateBattleTarget();if(document.getElementById('battle-mode').value!=='auto')manualChanged()"></select>
-          </div>
-          <div id="battle-target" class="checkbox-desc" style="margin-top:12px">请选择关卡。</div>
-          <p class="checkbox-desc">模拟按目录所示阶段计算。自动战斗要求关卡已开放且导航已适配，出击前核对实机关卡。需要推进自由关卡的前置阶段时，请使用“自动首通”。</p>
-        </div>
-        <div id="battle-auto-card" class="card">
-          <label style="display:flex;gap:10px;align-items:center;font-weight:600"><input id="battle-auto" type="checkbox" onchange="updateBattleMode()"> 模拟通过后自动跳转战斗</label>
-          <fieldset id="battle-execution-settings" disabled style="border:0;padding:0;margin-top:14px">
-            <label>目标设备 <select id="battle-device" class="select-control" aria-label="作战目标设备"><option value="">请选择设备</option></select></label>
-            <div id="battle-resources"></div>
-            <p class="checkbox-desc">最多完成按战斗场次计算。资源选项与自动首通一致：上限可分别关闭，体力恢复默认关闭；AP 预算按实机卡片消耗核对，半价活动按实际消耗计入。关闭场次上限会重复挑战所选关卡，直到体力、预算、果实上限或手动停止。</p>
-          </fieldset>
-          <div style="display:flex;gap:12px;margin-top:16px">
-            <button id="battle-start" class="btn btn-primary" onclick="startBattleLab()">开始模拟配队</button>
-            <button class="btn" onclick="stopTask()">停止任务</button>
-          </div>
-        </div>
-        <div id="battle-result-card" class="card">
-          <div class="card-title">模拟方案与执行结果</div>
-          <div id="battle-progress" style="white-space:pre-wrap;font-size:13px;line-height:1.8;margin-top:12px">尚未开始；默认不会跳转或消耗体力。</div>
-          <div id="battle-party" style="white-space:pre-wrap;line-height:1.8;margin-top:12px"></div>
-          <div id="battle-simulation"></div>
-          <div id="battle-candidates" style="white-space:pre-wrap;font-size:13px;line-height:1.8;margin-top:12px"></div>
-        </div>
-        <div id="manual-panel" hidden>
-          <details id="manual-team-card" class="card" open>
-            <summary class="card-title">六人编队 · 礼装与助战配置</summary>
-            <p class="checkbox-desc">点击头像或礼装卡搜索并选择。自有从者和礼装默认使用账号练度，刚升级时可以在「练度」中修改模拟值。编队需要 5 名自有从者和 1 名助战。</p>
-            <div class="manual-toolbar"><label>助战槽位 <select id="manual-support-slot" class="select-control" onchange="changeManualSupportSlot()"><option value="1">1号位</option><option value="2">2号位</option><option value="3" selected>3号位</option><option value="4">4号位</option><option value="5">5号位</option><option value="6">6号位</option></select></label><button class="btn" onclick="loadManualInventory(true)">刷新账号库存</button></div>
-            <div id="manual-roster" class="manual-roster-board"></div>
-            <div class="manual-toolbar"><label>御主礼装 <select id="manual-mystic-code" class="select-control" onchange="changeManualMysticCode()"><option value="">不使用御主技能</option></select></label><label>等级 <input id="manual-mystic-level" type="number" min="1" max="10" class="manual-small" placeholder="账号等级" aria-label="御主礼装等级" onchange="manualChanged();loadManualMysticCode()"></label></div>
-            <div id="manual-mystic-detail" class="manual-row-text"></div>
-            <dialog id="manual-servant-dialog" class="fgo-dialog" aria-label="选择从者"></dialog>
-            <dialog id="manual-ce-dialog" class="fgo-dialog" aria-label="选择概念礼装"></dialog>
-            <dialog id="manual-editor-dialog" class="fgo-dialog" aria-label="从者练度调整"></dialog>
-          </details>
-          <div id="manual-turn-card" class="card">
-            <div class="card-title">回合与行动顺序</div>
-            <p class="checkbox-desc">按列表从上到下执行，可上移／下移。技能和御主技能必须排在选卡前；同回合可按顺序选择1～3名角色的宝具。槽位指编队最初编号，换人后仍追踪同一角色。任意三卡普攻只用于可证明所有发牌均清场的低血量关卡。</p>
-            <div id="manual-turns"></div>
-            <button class="btn" onclick="addManualTurn()">＋添加回合</button>
-          </div>
-          <div id="manual-run-card" class="card">
-            <div class="manual-toolbar"><button id="manual-start" class="btn btn-primary" onclick="startManualSimulation()">开始手动模拟</button><button class="btn" onclick="stopManualSimulation()">中断模拟</button></div>
-            <p class="checkbox-desc">可随时修改角色、礼装或顺序；正在计算时会中断本次模拟，旧结果失效，再点击开始重新计算。手动方案仅模拟和保存，不自动出击；最低伤害条件下仅计算己方行动，不计敌方攻击。</p>
-            <div class="manual-toolbar"><input id="manual-plan-name" type="text" maxlength="80" placeholder="方案名称" aria-label="手动方案名称"><button class="btn" onclick="saveManualPlan()">保存当前方案</button><button class="btn" onclick="saveManualPlan(true)">另存为新方案</button></div>
-            <div class="manual-toolbar"><select id="manual-saved-plans" class="select-control" aria-label="已保存手动方案"><option value="">请选择已保存方案</option></select><button class="btn" onclick="loadSavedManualPlan()">载入方案</button></div>
-            <div id="manual-result">请配置六人编队和行动顺序，模拟不会连接游戏。</div>
-          </div>
-          <div id="interactive-panel" hidden>
-            <div class="card fgo-battle-card">
-              <div class="card-title fgo-title">模拟战场 <span style="font-size:10px;letter-spacing:1px;color:#8fa9be">BATTLE SIMULATOR</span></div>
-              <p class="checkbox-desc">配置队伍、礼装和助战后进场；每回合从实际五张手牌与宝具中按顺序选满三张。敌方可逐步行动，按关卡规则释放技能与执行脚本；可查看伤害倍率、效果和行动记录。操作自动保存，可回退、重做或重新分支；同一进场快照保持相同随机结果，不消耗游戏体力。</p>
-              <div class="manual-toolbar"><button id="interactive-enter" class="btn btn-primary" onclick="enterInteractiveBattle()">进入模拟战斗</button><button id="interactive-return" class="btn" onclick="returnInteractiveSelection()">返回选人</button><button class="btn" onclick="stopInteractiveCalculation()">中断计算</button><button id="interactive-undo" class="btn" onclick="moveInteractiveHistory(-1)">↶ 回退一步</button><button id="interactive-redo" class="btn" onclick="moveInteractiveHistory(1)">↷ 重做一步</button></div>
-              <div id="interactive-message">先选关并完成六人编队；进入模拟战斗时保存当前配置并开始录制。</div>
-              <div id="interactive-scene"></div>
-              <dialog id="interactive-prompt" aria-label="技能目标选择"></dialog>
-            </div>
-            <div class="card">
-              <div class="card-title">操作历史与保存</div>
-              <div class="manual-toolbar"><input id="interactive-name" class="input-control" type="text" maxlength="80" value="逐步录制草稿" aria-label="录制名称"><button class="btn" onclick="saveInteractiveRecording(false)">保存全部步骤</button><button class="btn" onclick="saveInteractiveRecording(true)">另存录制</button></div>
-              <div id="interactive-save-status" class="manual-row-text">进场后自动保存战斗录制，回退位置与可重做步骤一并保留。</div>
-              <div class="manual-toolbar"><select id="interactive-recordings" class="select-control" aria-label="已保存操作录制"><option value="">请选择录制</option></select><button class="btn" onclick="loadInteractiveRecording()">载入录制</button><button class="btn" onclick="startInteractiveFarm()">按录制实机刷一场</button></div>
-              <div id="interactive-history"></div>
+        <!-- 日服活动关卡推进 -->
+        <section id="tab-event" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">日服活动关卡推进</h2>
+              <p class="section-desc">从当前设备画面接续剧情与战斗，任务日志同步输出至右侧控制台。</p>
             </div>
           </div>
-        </div>
-      </div>
-
-      <div id="tab-teams" class="tab-content">
-        <h2 class="section-title">⚔️ 3T 战斗队伍预设库</h2>
-        <p class="section-desc">出击确认界面自动匹配打手与拐，并按回合指令宏精准释放技能与换人服。</p>
-        <div id="teams-container">正在加载预设...</div>
-      </div>
-
-      <!-- Tab 4: 迦勒底从者库 -->
-      <div id="tab-chaldea" class="tab-content">
-        <h2 class="section-title">📖 迦勒底抓包采集与智能自配队中心</h2>
-        <p class="section-desc">内置 FGO 本地抓包代理与实机画面采集，自动检测拥有的拐数量与技能等级，并根据目标关卡敌人职阶动态决策配队方向与克制打手。</p>
-        <input type="file" id="chaldea-file-input" accept=".json,.har,.txt,.dat,.gz" style="display: none;" onchange="handleImportAccountJson(event)">
-
-        <section class="card" id="bound-account-card">
-          <div class="card-header"><label class="card-title" for="bound-account">采集目标账号</label><a href="/accounts.html">管理账号</a></div>
-          <div class="chaldea-acquire-row"><select class="select-control" id="bound-account" onchange="showBoundAccount()"><option value="">当前区服默认档案</option></select></div>
-          <div id="bound-actions" hidden>
-            <div class="chaldea-acquire-row">
-              <button class="btn btn-primary" id="bound-sync" onclick="runBoundImport('acquire')">同步设备备份</button>
-              <button class="btn" id="bound-file-button" onclick="document.getElementById('bound-file').click()">导入此账号的 JSON / HAR</button>
-              <input type="file" id="bound-file" accept=".json,.har" hidden onchange="runBoundImport('import',this.files[0])">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">推进配置</span>
             </div>
+            <div class="toolbar-row" style="margin-bottom:14px;">
+              <label class="field-inline" for="event-quest">活动关卡阶段
+                <select id="event-quest" class="select-control" style="min-width:240px;"><option value="">仅推进剧情</option></select>
+              </label>
+            </div>
+            <div class="checkbox-item">
+              <input type="checkbox" id="event-fruit">
+              <label class="checkbox-label" for="event-fruit">AP 不足时使用黄金果实</label>
+            </div>
+            <div class="checkbox-item">
+              <input type="checkbox" id="event-follow">
+              <label class="checkbox-label" for="event-follow">从所选阶段继续首通后续活动关卡</label>
+            </div>
+            <div class="toolbar-row" style="margin-top:16px;">
+              <button type="button" class="btn btn-primary" onclick="startJpEvent()">模拟并推进</button>
+              <button type="button" class="btn" onclick="startJpEvent(true)">撤退当前所选关卡</button>
+            </div>
+            <div id="event-feedback" role="status" class="chaldea-feedback" style="margin-top:12px;"></div>
           </div>
-          <div id="bound-status" role="status" aria-live="polite"></div>
         </section>
-        <div class="card" id="chaldea-acquire-card" style="border-color: rgba(56, 189, 248, 0.35);">
-          <div class="card-header chaldea-acquire-header">
-            <span class="card-title">⚡ Chaldea 账号自动获取与离线导入</span>
-            <span id="chaldea-acquire-status-badge" class="chaldea-acquire-badge">正在获取状态...</span>
-          </div>
-          <div class="chaldea-acquire-row">
-            <button type="button" class="btn btn-primary" id="chaldea-acquire-device-btn" onclick="acquireChaldea(this, 'device')">📱 一键同步模拟器 Chaldea 备份</button>
-            <button type="button" class="btn" id="chaldea-acquire-scan-btn" onclick="acquireChaldea(this, 'scan')">🔄 立即扫描导入目录</button>
-            <button type="button" class="btn" id="chaldea-watch-toggle" disabled onclick="acquireChaldea(this, this.dataset.action)">📂 开启导入目录自动监控</button>
-            <button type="button" class="btn" onclick="document.getElementById('chaldea-file-input').click()">📂 选择离线文件 (.json/.har/.txt/.dat/.gz)</button>
-          </div>
-          <div class="chaldea-acquire-row">
-            <label for="chaldea-watch-dir" style="font-size: 12px; color: var(--text-muted);">导入监控目录</label>
-            <input type="text" id="chaldea-watch-dir" class="chaldea-input" placeholder="留空则使用默认监控目录" aria-label="监控目录">
-          </div>
-          <div id="chaldea-acquire-feedback" class="chaldea-feedback" hidden></div>
 
-          <details id="chaldea-offline-details" class="chaldea-details">
-            <summary>离线粘贴 / 备份账号预览与选择</summary>
-            <div id="chaldea-source-indicator" class="chaldea-source-tag">当前来源：粘贴文本（未识别）</div>
-            <textarea id="chaldea-paste-input" class="chaldea-textarea" placeholder="在此粘贴 Chaldea 账号 JSON / HAR / 原始报文文本，或通过上方按钮选择离线文件..." aria-label="粘贴 Chaldea 账号数据"></textarea>
-            <div class="chaldea-acquire-row">
-              <button type="button" class="btn" id="chaldea-inspect-btn" onclick="handleOfflineInput(false)">🔎 识别内容与账号</button>
-              <button type="button" class="btn btn-primary" id="chaldea-import-btn" onclick="handleOfflineInput(true)">📥 导入粘贴内容</button>
-            </div>
-            <div id="chaldea-user-select-wrap" class="chaldea-user-picker" hidden>
-              <label for="chaldea-user-select" style="font-size: 12px; color: var(--text-muted);">备份账号选择（已禁选跨区账号）</label>
-              <select id="chaldea-user-select" class="select-control" aria-label="选择备份账号" onchange="chaldeaEl('offline-feedback').hidden = true"></select>
-            </div>
-            <div id="chaldea-offline-feedback" class="chaldea-feedback" hidden></div>
-          </details>
-        </div>
-
-        <div class="card" style="border-color: rgba(56, 189, 248, 0.35);">
-          <div class="card-header">
-            <span class="card-title">📡 内置账户抓包与实机采集控制台</span>
-            <span id="capture-status-badge" style="font-size: 12px; color: var(--text-muted);">抓包未开启 (模拟器直连)</span>
-          </div>
-          <div style="font-size: 12px; color: var(--text-muted); line-height: 1.6; margin-bottom: 12px;">
-            • <b>方式 1（一键代理抓包 + 实机联动）</b>：选择目标区服与账号后点击【📡 开启抓包监听】将自动挂载设备代理；从 FGO 标题界面登录可截获完整 <code>toplogin</code> 并自动保存到下方抓包 JSON 仓库与对应账号！<br>
-            • <b>方式 2（免重登实机扫描从者 & 礼装）</b>：处于游戏内【队伍编成】、【灵基一览】或【概念礼装】界面时，点击【🔍 实机扫描当前从者与礼装】可直接通过 OCR 采集入库。<br>
-            • <b>方式 3（导入抓包文件）</b>：支持直接导入 <code>.json</code>、<code>.har</code> 或原始 <code>userSvt</code> 报文（自动同时解析从者与概念礼装）。
-          </div>
-          <div class="chaldea-acquire-row" style="margin-bottom: 10px;">
-            <label for="capture-target-region" style="font-size: 12px; color: var(--text-muted);">抓包目标区服</label>
-            <select id="capture-target-region" class="select-control" aria-label="抓包目标区服" onchange="syncCaptureAccountOptions()">
-              <option value="CN">国服 (CN)</option>
-              <option value="JP">日服 (JP)</option>
-            </select>
-            <label for="capture-target-account" style="font-size: 12px; color: var(--text-muted);">抓包目标账号</label>
-            <select id="capture-target-account" class="select-control" aria-label="抓包目标账号" style="min-width: 190px;">
-              <option value="">当前区服默认档案</option>
-            </select>
-          </div>
-          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-            <button class="btn btn-primary" id="btn-toggle-capture" onclick="togglePacketCapture()">📡 开启一键抓包监听 (自动挂载模拟器代理)</button>
-            <button class="btn" onclick="scanScreenServants()">🔍 实机扫描当前从者与概念礼装 (免重登)</button>
-            <button class="btn" onclick="document.getElementById('chaldea-file-input').click()">📂 导入抓包文件 (.json / .har)</button>
-          </div>
-        </div>
-
-        <div class="card" id="capture-library-card" style="border-color: rgba(56, 189, 248, 0.25);">
-          <div class="card-header">
-            <span class="card-title">📦 抓包 JSON 文件管理（按区服与账号分类）</span>
-            <button type="button" class="btn" onclick="loadCaptureLibrary()">刷新列表</button>
-          </div>
-          <div class="chaldea-acquire-row" style="margin-bottom: 10px;">
-            <label for="capture-filter-region" style="font-size: 12px; color: var(--text-muted);">筛选区服</label>
-            <select id="capture-filter-region" class="select-control" onchange="syncCaptureFilterAccounts(); loadCaptureLibrary()">
-              <option value="">全部区服</option>
-              <option value="CN">国服 (CN)</option>
-              <option value="JP">日服 (JP)</option>
-            </select>
-            <label for="capture-filter-account" style="font-size: 12px; color: var(--text-muted);">筛选账号</label>
-            <select id="capture-filter-account" class="select-control" onchange="loadCaptureLibrary()" style="min-width: 190px;">
-              <option value="__ALL__">全部账号</option>
-              <option value="">默认档案</option>
-            </select>
-          </div>
-          <div id="capture-library-feedback" class="chaldea-feedback" hidden></div>
-          <div id="capture-library-list" style="font-size: 13px; color: var(--text-muted);">正在加载抓包文件...</div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">核心辅助拐 (Supports) 持有与充能练度诊断</span>
-            <div style="display: flex; gap: 8px; align-items: center;">
-              <span id="chaldea-sync-status" style="font-size: 12px; color: var(--accent-green);">已加载账户数据</span>
+        <!-- Tab 1: 一键日常 -->
+        <div id="tab-daily" class="tab-content active">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">一键日常</h2>
+              <p class="section-desc">自动串联每日免费剧情单抽、免费友情十连、3 次 AP 副本及御主任务奖励领取。</p>
             </div>
           </div>
-          <div class="grid-supports" id="supports-grid">正在加载...</div>
-        </div>
 
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">🎴 已抓取/导入概念礼装库 (Craft Essences - 纳入配队 NP & 回收 & 色卡计算)</span>
-            <span id="chaldea-ce-status" style="font-size: 12px; color: var(--accent-cyan);">正在加载礼装...</span>
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">日常任务清单</span>
+            </div>
+            <div class="checkbox-item">
+              <input type="checkbox" id="daily-story-summon" checked>
+              <div class="checkbox-label">
+                <div>每日剧情常驻卡池免费单抽</div>
+                <div class="checkbox-desc">导航至常驻剧情卡池抽取每日免费 1 次圣晶石召唤并跳过动画</div>
+              </div>
+            </div>
+            <div class="checkbox-item">
+              <input type="checkbox" id="daily-fp" checked>
+              <div class="checkbox-label">
+                <div>每日免费友情召唤（10连）</div>
+                <div class="checkbox-desc">导航至友情点卡池抽取每日免费 10 次召唤并跳过动画</div>
+              </div>
+            </div>
+            <div class="checkbox-item">
+              <input type="checkbox" id="daily-quest" checked>
+              <div class="checkbox-label">
+                <div>每日体力消耗（3 次打本）</div>
+                <div class="checkbox-desc">指定关卡有 AP 减免时刷该关卡，否则改刷最低 AP 自由关卡</div>
+              </div>
+              <select class="select-control" id="daily-quest-type" onchange="loadAutoTeam(this.value)">
+                <option value="daily_qp_extreme">打开宝物库之门 (QP极级 · 术阶)</option>
+                <option value="daily_exp_extreme">种火收集 (极级狗粮 · 狂/混合)</option>
+                <option value="daily_training_saber">剑之修炼场 (极级 · 剑阶)</option>
+                <option value="daily_training_archer">弓之修炼场 (极级 · 弓阶)</option>
+                <option value="daily_training_lancer">枪之修炼场 (极级 · 枪阶)</option>
+                <option value="daily_training_rider">骑之修炼场 (极级 · 骑阶)</option>
+                <option value="daily_training_caster">术之修炼场 (极级 · 术阶)</option>
+                <option value="daily_training_assassin">杀之修炼场 (极级 · 杀阶)</option>
+                <option value="daily_training_berserker">狂之修炼场 (极级 · 狂阶)</option>
+              </select>
+            </div>
+            <div class="checkbox-item">
+              <input type="checkbox" id="daily-reward" checked>
+              <div class="checkbox-label">
+                <div>一键领取每日御主任务奖励</div>
+                <div class="checkbox-desc">前往御主任务面板自动领取 30 个魔术方块</div>
+              </div>
+            </div>
           </div>
-          <div class="grid-supports" id="ces-grid">正在加载...</div>
-        </div>
 
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">🎯 关卡敌方克制自配队决策与候选打手评分表</span>
-            <select class="select-control" id="chaldea-quest-sim" onchange="loadAutoTeam(this.value)">
-              <option value="daily_qp_extreme">打开宝物库之门 (敌方: 术阶 Caster)</option>
-              <option value="daily_exp_extreme">种火收集极级 (敌方: 狂阶+混合)</option>
-              <option value="daily_training_saber">剑之修炼场 (敌方: 剑阶 Saber)</option>
-              <option value="daily_training_archer">弓之修炼场 (敌方: 弓阶 Archer)</option>
-              <option value="daily_training_lancer">枪之修炼场 (敌方: 枪阶 Lancer)</option>
-              <option value="daily_training_rider">骑之修炼场 (敌方: 骑阶 Rider)</option>
-              <option value="daily_training_caster">术之修炼场 (敌方: 术阶 Caster)</option>
-              <option value="daily_training_assassin">杀之修炼场 (敌方: 杀阶 Assassin)</option>
-              <option value="daily_training_berserker">狂之修炼场 (敌方: 狂阶 Berserker)</option>
-            </select>
-          </div>
-          <div id="chaldea-auto-team-detail" style="font-size: 13px; line-height: 1.7; color: #c9d1d9;">
-            正在计算最优克制配队...
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">智能自配队预览</span>
+              <div class="toolbar-row">
+                <button class="btn btn-sm btn-primary" onclick="switchTab('chaldea')">采集 / 更新账号</button>
+                <button class="btn btn-sm" onclick="document.getElementById('chaldea-file-input').click()">导入 JSON/HAR</button>
+              </div>
+            </div>
+            <div id="daily-auto-team-preview" style="font-size: 13px; color: var(--text-muted); line-height: 1.7;">
+              正在根据账户数据与当前目标关卡计算最优配队...
+            </div>
           </div>
         </div>
-      </div>
 
-      <!-- Tab 6: 多账号管理 -->
-      <div id="tab-accounts" class="tab-content">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
-          <h2 class="section-title" style="margin:0;">👥 多账号管理与并行挂机（国服 / 日服统一）</h2>
-          <a href="/accounts.html" target="_blank" rel="noopener" style="font-size:13px;color:var(--accent-cyan);">在独立窗口打开 ↗</a>
-        </div>
-        <p class="section-desc">后台任务使用工作台当前选择的设备。任务启动后，切换设备可为另一台设备启动任务。</p>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">➕ 添加新账号</span>
+        <!-- Tab 2: 智能周常 -->
+        <div id="tab-weekly" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">智能周常</h2>
+              <p class="section-desc">基于 Atlas Academy 关卡库，使用整数线性规划（ILP）求解全局最低 AP 路线。</p>
+            </div>
           </div>
-          <form id="multi-create-form" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-            <input id="multi-create-name" class="chaldea-input" required maxlength="60" placeholder="账号名称（如：国服大号 / 日服小号）" style="flex:1;min-width:180px;">
-            <select id="multi-create-region" class="select-control" aria-label="区服">
-              <option value="CN">国服 (CN)</option>
-              <option value="JP">日服 (JP)</option>
-            </select>
-            <button type="submit" class="btn btn-primary">添加账号</button>
-          </form>
-          <div id="multi-accounts-error" style="color:#ffb4a2;font-size:13px;margin-top:8px;"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">本周御主任务规划</span>
+              <div class="toolbar-row">
+                <button class="btn btn-primary" onclick="solveWeekly(true)">实机 OCR 扫描并求解</button>
+                <button class="btn" onclick="solveWeekly(false)">使用标准预设</button>
+              </div>
+            </div>
+            <p class="section-desc" style="margin-bottom:12px;">点击扫描后将自动前往任务面板识别本周目标，快速输出最低 AP 通关路线。</p>
+            <div id="weekly-plan-results" style="display: none;">
+              <div class="stat-strip">
+                <div class="stat-box is-green">
+                  <div class="stat-label">最优总消耗 AP</div>
+                  <div class="stat-value" style="color: #4ade80;" id="plan-total-ap">16 AP</div>
+                </div>
+                <div class="stat-box is-cyan">
+                  <div class="stat-label">总战斗场次</div>
+                  <div class="stat-value" style="color: var(--accent-cyan);" id="plan-total-runs">3 场</div>
+                </div>
+              </div>
+              <div id="plan-routes-list"></div>
+              <button class="btn btn-primary" style="margin-top: 12px; width: 100%; padding: 10px;" onclick="runWeekly()">一键执行此周常方案（自动打本 + 领奖励）</button>
+            </div>
+          </div>
         </div>
 
-        <div id="multi-accounts-empty" style="color:var(--text-muted);font-size:13px;margin:12px 0;">暂无托管账号，添加后可分别导入资料、切换当前操作账号或启动并行挂机任务。</div>
-        <div id="multi-accounts-list"></div>
+        <!-- Tab 3: 自动推关 -->
+        <div id="tab-quests" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">自动推关</h2>
+              <p class="section-desc">支持未通关关卡自动首通与自选队列周回，均先经 Laplace 模拟校验再出击。</p>
+            </div>
+            <label class="field-inline">目标设备
+              <select id="quest-device" class="select-control" aria-label="目标设备" onchange="loadFirstClearCandidates()"></select>
+            </label>
+          </div>
+
+          <div class="subtab-bar" role="tablist" aria-label="自动推关模式">
+            <button type="button" class="subtab-btn active" data-subtab-group="quests" data-subtab="first-clear" onclick="switchSubTab('quests', 'first-clear')">自动首通（自由 / 活动 / 强化 / 幕间）</button>
+            <button type="button" class="subtab-btn" data-subtab-group="quests" data-subtab="queue" onclick="switchSubTab('quests', 'queue')">自选关卡队列</button>
+          </div>
+
+          <div class="subtab-pane" data-subtab-group="quests" data-subtab="first-clear">
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">自动首通配置</span>
+                <label class="field-inline">章节范围
+                  <select id="first-clear-war" class="select-control" onchange="loadFirstClearCandidates()"><option value="">全部已适配章节</option></select>
+                </label>
+              </div>
+              <details class="help-fold">
+                <summary>查看首通与补体规则说明</summary>
+                <div class="help-fold-body">
+                  选择「全部已适配章节」时按实机橙色角标逐层进入章节与地点；指定章节时按 AP 从低到高选关。每阶段独立核对进度、模拟配队并战斗。取消勾选某项上限即不限；赤铜苹果按当前关卡 AP 缺口一次补足，库存或上限不足时停止。
+                </div>
+              </details>
+              <div class="first-clear-controls" id="first-clear-controls">
+                <div class="first-clear-control">
+                  <label><input id="first-clear-limit-enabled" type="checkbox" checked onchange="updateFirstClearControls()"> 最多完成</label>
+                  <input id="first-clear-limit" type="number" min="1" step="1" value="3" aria-label="首通关卡数量"><span>关</span>
+                  <span id="first-clear-limit-off" class="checkbox-desc" hidden>不限关数</span>
+                </div>
+                <div class="first-clear-control">
+                  <label><input id="first-clear-ap-enabled" type="checkbox" checked onchange="updateFirstClearControls()"> AP 预算</label>
+                  <input id="first-clear-ap" type="number" min="1" max="999" value="100" aria-label="首通AP预算">
+                  <span id="first-clear-ap-off" class="checkbox-desc" hidden>不限 AP 预算</span>
+                </div>
+                <div class="first-clear-control">
+                  <label><input id="first-clear-refill-enabled" type="checkbox" onchange="updateFirstClearControls()"> 体力恢复</label>
+                  <select id="first-clear-apple" class="select-control" disabled aria-label="苹果种类"><option value="bronze">赤铜苹果（10 AP）</option><option value="blue">青铜苹果（40 AP）</option><option value="silver">白银苹果（半管AP）</option><option value="gold">黄金苹果（一管AP）</option></select>
+                </div>
+                <div class="first-clear-control">
+                  <label><input id="first-clear-apples-enabled" type="checkbox" checked disabled onchange="updateFirstClearControls()"> 最多使用</label>
+                  <input id="first-clear-apples" type="number" min="1" max="999" value="1" disabled aria-label="苹果使用上限"><span>个</span>
+                  <span id="first-clear-apples-off" class="checkbox-desc" hidden>不限果实个数</span>
+                </div>
+              </div>
+              <div class="toolbar-row" style="margin-top:12px;">
+                <button class="btn btn-primary" onclick="startFirstClear()">开始自动首通</button>
+                <button class="btn" onclick="startEnhancementFirstClear()">强化关卡 · 从顶部清完</button>
+                <button class="btn" onclick="loadFirstClearCandidates()">刷新候选</button>
+              </div>
+              <div id="first-clear-candidates" class="pre-panel">正在读取首通候选…</div>
+            </div>
+          </div>
+
+          <div class="subtab-pane" data-subtab-group="quests" data-subtab="queue" hidden>
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">添加关卡到队列</span>
+                <div class="toolbar-row">
+                  <span id="quest-sync-status" class="card-subtitle">正在读取关卡库状态…</span>
+                  <button id="quest-sync-button" class="btn btn-sm" onclick="refreshQuestDatabase()">全量刷新关卡库</button>
+                </div>
+              </div>
+              <details class="help-fold">
+                <summary>查看关卡目录与队列说明</summary>
+                <div class="help-fold-body">
+                  目录每 24 小时自动检查更新。已适配的自由关卡、日常本和活动本均可加入队列；自由关卡前置阶段请使用「自动首通」，活动剧情需先手动解锁。实机关卡未开放、体力不足或验证失败时自动停止。
+                </div>
+              </details>
+              <div class="toolbar-row" style="margin-top:10px;">
+                <select id="quest-kind" class="select-control" aria-label="关卡类型" onchange="filterQuestChoices()">
+                  <option value="all">全部类型</option><option value="free">自由关卡</option><option value="daily">日常本</option><option value="main">主线剧情</option><option value="event">活动关卡</option>
+                </select>
+                <input id="quest-search" class="input-control" placeholder="搜索章节、地点、关卡、等级或 ID" oninput="filterQuestChoices()" aria-label="搜索关卡" style="flex:1;min-width:200px;">
+                <label class="field-inline" style="cursor:pointer;"><input type="checkbox" id="quest-supported-only" onchange="filterQuestChoices()"> 仅显示可自动作战</label>
+              </div>
+              <div class="toolbar-row" style="margin-top:10px;">
+                <select id="quest-choice" class="select-control" aria-label="选择关卡" style="flex:1;min-width:240px;max-width:100%"></select>
+                <input id="quest-runs" class="input-control" type="number" min="1" max="100" value="1" aria-label="关卡次数" style="width:78px;min-width:78px;">
+                <button class="btn btn-primary" onclick="addQuestToQueue()">加入队列</button>
+              </div>
+              <div id="quest-matches" class="card-subtitle" style="margin-top:8px;"></div>
+              <div id="quest-queue" style="margin-top:12px;"></div>
+              <div class="toolbar-row" style="margin-top:14px;">
+                <button class="btn" onclick="startQuestQueue(true)">仅模拟预览</button>
+                <button class="btn btn-primary" onclick="startQuestQueue(false)">开始自动作战</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">执行进度与方案</span>
+            </div>
+            <div id="quest-progress" class="pre-panel" style="margin-top:0;">请添加关卡；可先进行模拟预览，预览不会操作游戏。</div>
+          </div>
+        </div>
+
+        <!-- Tab 4: 关卡模拟与作战 -->
+        <div id="tab-battle" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">关卡模拟与作战</h2>
+              <p class="section-desc">按导入账号练度模拟配队，支持自动推荐、手动 6 人编队与逐步实战录制。</p>
+            </div>
+            <div class="toolbar-row">
+              <label class="field-inline">配队模式
+                <select id="battle-mode" class="select-control" onchange="changeBattlePlanningMode()">
+                  <option value="auto">自动推荐配队</option>
+                  <option value="manual">手动选择与模拟</option>
+                  <option value="interactive">逐步战斗与录制</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">目标关卡</span>
+              <button class="btn btn-sm" onclick="loadBattleCatalog()">刷新目录与账号状态</button>
+            </div>
+            <div class="toolbar-row">
+              <select id="battle-kind" class="select-control" aria-label="模拟关卡类型" onchange="filterBattleChoices()"><option value="all">全部类型</option><option value="free">自由关卡</option><option value="daily">日常本</option><option value="event">活动关卡</option></select>
+              <input id="battle-search" class="input-control" placeholder="搜索章节、地点、关卡、等级或 ID" aria-label="搜索模拟关卡" oninput="filterBattleChoices()" style="flex:1;min-width:200px;">
+              <select id="battle-choice" class="select-control" style="flex:1.4;min-width:240px;max-width:100%" aria-label="模拟目标关卡" onchange="updateBattleTarget();if(document.getElementById('battle-mode').value!=='auto')manualChanged()"></select>
+            </div>
+            <div id="battle-target" class="checkbox-desc" style="margin-top:10px;">请选择关卡。</div>
+          </div>
+
+          <div id="battle-auto-card" class="card">
+            <div class="card-header">
+              <label class="field-inline" style="font-weight:600;color:#fff;cursor:pointer;">
+                <input id="battle-auto" type="checkbox" onchange="updateBattleMode()"> 模拟通过后自动跳转战斗
+              </label>
+              <div class="toolbar-row">
+                <button id="battle-start" class="btn btn-primary" onclick="startBattleLab()">开始模拟配队</button>
+                <button class="btn" onclick="stopTask()">停止任务</button>
+              </div>
+            </div>
+            <fieldset id="battle-execution-settings" disabled style="border:0;padding:0;margin-top:6px;">
+              <label class="field-inline">目标设备
+                <select id="battle-device" class="select-control" aria-label="作战目标设备"><option value="">请选择设备</option></select>
+              </label>
+              <div id="battle-resources"></div>
+              <p class="checkbox-desc">资源选项与自动首通一致：上限可分别关闭，关闭场次上限将持续周回直至达到预算/果实限制或手动停止。</p>
+            </fieldset>
+          </div>
+
+          <div id="battle-result-card" class="card">
+            <div class="card-header">
+              <span class="card-title">模拟方案与执行结果</span>
+            </div>
+            <div id="battle-progress" class="pre-panel" style="margin-top:0;">尚未开始；默认不会跳转或消耗体力。</div>
+            <div id="battle-party" style="white-space:pre-wrap;line-height:1.8;margin-top:10px;font-size:13px;"></div>
+            <div id="battle-simulation"></div>
+            <div id="battle-candidates" style="white-space:pre-wrap;font-size:12.5px;line-height:1.75;margin-top:10px;color:var(--text-muted);"></div>
+          </div>
+
+          <div id="manual-panel" hidden>
+            <details id="manual-team-card" class="card" open>
+              <summary class="card-title" style="cursor:pointer;">六人编队 · 礼装与助战配置</summary>
+              <p class="checkbox-desc" style="margin-top:6px;">点击头像或礼装卡搜索选择（5 名自有从者 + 1 名自定义助战），可在「练度」中临时调整模拟数值。</p>
+              <div class="manual-toolbar">
+                <label class="field-inline">助战槽位
+                  <select id="manual-support-slot" class="select-control" onchange="changeManualSupportSlot()"><option value="1">1号位</option><option value="2">2号位</option><option value="3" selected>3号位</option><option value="4">4号位</option><option value="5">5号位</option><option value="6">6号位</option></select>
+                </label>
+                <button class="btn btn-sm" onclick="loadManualInventory(true)">刷新账号库存</button>
+              </div>
+              <div id="manual-roster" class="manual-roster-board"></div>
+              <div class="manual-toolbar">
+                <label class="field-inline">御主礼装
+                  <select id="manual-mystic-code" class="select-control" onchange="changeManualMysticCode()"><option value="">不使用御主技能</option></select>
+                </label>
+                <label class="field-inline">等级
+                  <input id="manual-mystic-level" type="number" min="1" max="10" class="manual-small" placeholder="账号等级" aria-label="御主礼装等级" onchange="manualChanged();loadManualMysticCode()">
+                </label>
+              </div>
+              <div id="manual-mystic-detail" class="manual-row-text"></div>
+              <dialog id="manual-servant-dialog" class="fgo-dialog" aria-label="选择从者"></dialog>
+              <dialog id="manual-ce-dialog" class="fgo-dialog" aria-label="选择概念礼装"></dialog>
+              <dialog id="manual-editor-dialog" class="fgo-dialog" aria-label="从者练度调整"></dialog>
+            </details>
+
+            <div id="manual-turn-card" class="card">
+              <div class="card-header">
+                <span class="card-title">回合与行动顺序</span>
+                <button class="btn btn-sm" onclick="addManualTurn()">+ 添加回合</button>
+              </div>
+              <p class="checkbox-desc" style="margin-bottom:8px;">按顺序执行技能、御主技能、换人与 1～3 人宝具链；槽位始终追踪编队初始角色。</p>
+              <div id="manual-turns"></div>
+            </div>
+
+            <div id="manual-run-card" class="card">
+              <div class="manual-toolbar">
+                <button id="manual-start" class="btn btn-primary" onclick="startManualSimulation()">开始手动模拟</button>
+                <button class="btn" onclick="stopManualSimulation()">中断模拟</button>
+                <input id="manual-plan-name" type="text" maxlength="80" placeholder="方案名称" aria-label="手动方案名称">
+                <button class="btn" onclick="saveManualPlan()">保存方案</button>
+                <button class="btn" onclick="saveManualPlan(true)">另存为</button>
+              </div>
+              <div class="manual-toolbar">
+                <select id="manual-saved-plans" class="select-control" aria-label="已保存手动方案"><option value="">请选择已保存方案</option></select>
+                <button class="btn" onclick="loadSavedManualPlan()">载入方案</button>
+              </div>
+              <div id="manual-result" class="pre-panel">请配置六人编队和行动顺序，模拟不会连接游戏。</div>
+            </div>
+
+            <div id="interactive-panel" hidden>
+              <div class="card fgo-battle-card">
+                <div class="card-header">
+                  <span class="card-title fgo-title">模拟战场 <span style="font-size:10px;letter-spacing:1px;color:#8fa9be">BATTLE SIMULATOR</span></span>
+                  <div class="toolbar-row">
+                    <button id="interactive-enter" class="btn btn-primary" onclick="enterInteractiveBattle()">进入模拟战斗</button>
+                    <button id="interactive-return" class="btn" onclick="returnInteractiveSelection()">返回选人</button>
+                    <button class="btn" onclick="stopInteractiveCalculation()">中断计算</button>
+                    <button id="interactive-undo" class="btn" onclick="moveInteractiveHistory(-1)">回退一步</button>
+                    <button id="interactive-redo" class="btn" onclick="moveInteractiveHistory(1)">重做一步</button>
+                  </div>
+                </div>
+                <div id="interactive-message">先选关并完成六人编队；进入模拟战斗时保存当前配置并开始录制。</div>
+                <div id="interactive-scene"></div>
+                <dialog id="interactive-prompt" aria-label="技能目标选择"></dialog>
+              </div>
+              <div class="card">
+                <div class="card-header">
+                  <span class="card-title">操作历史与录制</span>
+                </div>
+                <div class="manual-toolbar">
+                  <input id="interactive-name" class="input-control" type="text" maxlength="80" value="逐步录制草稿" aria-label="录制名称">
+                  <button class="btn" onclick="saveInteractiveRecording(false)">保存全部步骤</button>
+                  <button class="btn" onclick="saveInteractiveRecording(true)">另存录制</button>
+                </div>
+                <div id="interactive-save-status" class="manual-row-text">进场后自动保存战斗录制，回退位置与可重做步骤一并保留。</div>
+                <div class="manual-toolbar">
+                  <select id="interactive-recordings" class="select-control" aria-label="已保存操作录制"><option value="">请选择录制</option></select>
+                  <button class="btn" onclick="loadInteractiveRecording()">载入录制</button>
+                  <button class="btn btn-primary" onclick="startInteractiveFarm()">按录制实机刷一场</button>
+                </div>
+                <div id="interactive-history"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: 3T 战斗预设 -->
+        <div id="tab-teams" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">3T 战斗预设</h2>
+              <p class="section-desc">出击确认界面自动匹配打手与拐，并按回合指令宏释放技能与换人服。</p>
+            </div>
+          </div>
+          <div id="teams-container">正在加载预设...</div>
+        </div>
+
+        <!-- Tab 6: 迦勒底从者库 -->
+        <div id="tab-chaldea" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">迦勒底从者库</h2>
+              <p class="section-desc">统一管理账号练度总览、Chaldea 备份采集导入及内置抓包仓库。</p>
+            </div>
+            <div class="toolbar-row">
+              <a href="/accounts.html" target="_blank" rel="noopener" class="link-subtle">独立多账号窗口 ↗</a>
+            </div>
+          </div>
+          <input type="file" id="chaldea-file-input" accept=".json,.har,.txt,.dat,.gz" style="display: none;" onchange="handleImportAccountJson(event)">
+
+          <div class="subtab-bar" role="tablist" aria-label="从者库分区">
+            <button type="button" class="subtab-btn active" data-subtab-group="chaldea" data-subtab="overview" onclick="switchSubTab('chaldea', 'overview')">练度与礼装总览</button>
+            <button type="button" class="subtab-btn" data-subtab-group="chaldea" data-subtab="acquire" onclick="switchSubTab('chaldea', 'acquire')">账号采集与导入</button>
+            <button type="button" class="subtab-btn" data-subtab-group="chaldea" data-subtab="capture" onclick="switchSubTab('chaldea', 'capture')">抓包代理与仓库</button>
+          </div>
+
+          <!-- 子页 1: 练度与礼装总览 -->
+          <div class="subtab-pane" data-subtab-group="chaldea" data-subtab="overview">
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">核心辅助拐（Supports）练度诊断</span>
+                <span id="chaldea-sync-status" class="status-badge" style="color:var(--accent-green);">已加载账户数据</span>
+              </div>
+              <div class="grid-supports" id="supports-grid">正在加载...</div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">已导入概念礼装库（Craft Essences）</span>
+                <span id="chaldea-ce-status" class="status-badge" style="color:var(--accent-cyan);">正在加载礼装...</span>
+              </div>
+              <div class="grid-supports" id="ces-grid">正在加载...</div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">克制配队与候选打手速查</span>
+                <select class="select-control" id="chaldea-quest-sim" onchange="loadAutoTeam(this.value)">
+                  <option value="daily_qp_extreme">打开宝物库之门 (术阶)</option>
+                  <option value="daily_exp_extreme">种火收集极级 (狂阶+混合)</option>
+                  <option value="daily_training_saber">剑之修炼场 (剑阶)</option>
+                  <option value="daily_training_archer">弓之修炼场 (弓阶)</option>
+                  <option value="daily_training_lancer">枪之修炼场 (枪阶)</option>
+                  <option value="daily_training_rider">骑之修炼场 (骑阶)</option>
+                  <option value="daily_training_caster">术之修炼场 (术阶)</option>
+                  <option value="daily_training_assassin">杀之修炼场 (杀阶)</option>
+                  <option value="daily_training_berserker">狂之修炼场 (狂阶)</option>
+                </select>
+              </div>
+              <div id="chaldea-auto-team-detail" class="pre-panel" style="margin-top:0;">正在计算最优克制配队...</div>
+            </div>
+          </div>
+
+          <!-- 子页 2: 账号采集与导入 -->
+          <div class="subtab-pane" data-subtab-group="chaldea" data-subtab="acquire" hidden>
+            <section class="card" id="bound-account-card">
+              <div class="card-header">
+                <label class="card-title" for="bound-account">采集目标账号</label>
+                <a href="/accounts.html" class="link-subtle">管理账号</a>
+              </div>
+              <div class="chaldea-acquire-row">
+                <select class="select-control" id="bound-account" onchange="showBoundAccount()"><option value="">当前区服默认档案</option></select>
+                <div id="bound-actions" hidden style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn btn-primary" id="bound-sync" onclick="runBoundImport('acquire')">同步设备备份</button>
+                  <button class="btn" id="bound-file-button" onclick="document.getElementById('bound-file').click()">导入此账号 JSON / HAR</button>
+                  <input type="file" id="bound-file" accept=".json,.har" hidden onchange="runBoundImport('import',this.files[0])">
+                </div>
+              </div>
+              <div id="bound-status" role="status" aria-live="polite" class="card-subtitle"></div>
+            </section>
+
+            <div class="card card-accent" id="chaldea-acquire-card">
+              <div class="card-header chaldea-acquire-header">
+                <span class="card-title">Chaldea 自动同步与离线导入</span>
+                <span id="chaldea-acquire-status-badge" class="chaldea-acquire-badge">正在获取状态...</span>
+              </div>
+              <div class="chaldea-acquire-row">
+                <button type="button" class="btn btn-primary" id="chaldea-acquire-device-btn" onclick="acquireChaldea(this, 'device')">一键同步模拟器 Chaldea 备份</button>
+                <button type="button" class="btn" id="chaldea-acquire-scan-btn" onclick="acquireChaldea(this, 'scan')">扫描导入目录</button>
+                <button type="button" class="btn" id="chaldea-watch-toggle" disabled onclick="acquireChaldea(this, this.dataset.action)">开启目录自动监控</button>
+                <button type="button" class="btn" onclick="document.getElementById('chaldea-file-input').click()">选择离线文件 (.json/.har)</button>
+              </div>
+              <div class="chaldea-acquire-row">
+                <label for="chaldea-watch-dir" class="card-subtitle">导入监控目录</label>
+                <input type="text" id="chaldea-watch-dir" class="chaldea-input" placeholder="留空则使用默认监控目录" aria-label="监控目录">
+              </div>
+              <div id="chaldea-acquire-feedback" class="chaldea-feedback" hidden></div>
+
+              <details id="chaldea-offline-details" class="chaldea-details">
+                <summary>离线粘贴 / 多账号备份预览与选择</summary>
+                <div id="chaldea-source-indicator" class="chaldea-source-tag">当前来源：粘贴文本（未识别）</div>
+                <textarea id="chaldea-paste-input" class="chaldea-textarea" placeholder="在此粘贴 Chaldea 账号 JSON / HAR / 原始报文文本..." aria-label="粘贴 Chaldea 账号数据"></textarea>
+                <div class="chaldea-acquire-row">
+                  <button type="button" class="btn" id="chaldea-inspect-btn" onclick="handleOfflineInput(false)">识别内容与账号</button>
+                  <button type="button" class="btn btn-primary" id="chaldea-import-btn" onclick="handleOfflineInput(true)">导入粘贴内容</button>
+                </div>
+                <div id="chaldea-user-select-wrap" class="chaldea-user-picker" hidden>
+                  <label for="chaldea-user-select" class="card-subtitle">备份账号选择（已禁选跨区账号）</label>
+                  <select id="chaldea-user-select" class="select-control" aria-label="选择备份账号" onchange="chaldeaEl('offline-feedback').hidden = true"></select>
+                </div>
+                <div id="chaldea-offline-feedback" class="chaldea-feedback" hidden></div>
+              </details>
+            </div>
+          </div>
+
+          <!-- 子页 3: 抓包代理与仓库 -->
+          <div class="subtab-pane" data-subtab-group="chaldea" data-subtab="capture" hidden>
+            <div class="card card-accent">
+              <div class="card-header">
+                <span class="card-title">内置抓包代理与实机扫描</span>
+                <span id="capture-status-badge" class="status-badge">抓包未开启 (模拟器直连)</span>
+              </div>
+              <details class="help-fold">
+                <summary>查看三种采集方式说明</summary>
+                <div class="help-fold-body">
+                  • <b>代理抓包</b>：选择目标区服与账号后开启监听并从 FGO 标题界面登录，可截获完整 <code>toplogin</code> 保存至仓库。<br>
+                  • <b>实机 OCR 扫描</b>：处于游戏内【队伍编成】、【灵基一览】或【概念礼装】界面时可直接扫描入库。<br>
+                  • <b>离线导入</b>：直接导入 <code>.json</code>、<code>.har</code> 或原始 <code>userSvt</code> 报文。
+                </div>
+              </details>
+              <div class="chaldea-acquire-row">
+                <label for="capture-target-region" class="card-subtitle">目标区服</label>
+                <select id="capture-target-region" class="select-control" aria-label="抓包目标区服" onchange="syncCaptureAccountOptions()">
+                  <option value="CN">国服 (CN)</option>
+                  <option value="JP">日服 (JP)</option>
+                </select>
+                <label for="capture-target-account" class="card-subtitle">目标账号</label>
+                <select id="capture-target-account" class="select-control" aria-label="抓包目标账号" style="min-width: 190px;">
+                  <option value="">当前区服默认档案</option>
+                </select>
+              </div>
+              <div class="toolbar-row" style="margin-top:10px;">
+                <button class="btn btn-primary" id="btn-toggle-capture" onclick="togglePacketCapture()">开启一键抓包监听</button>
+                <button class="btn" onclick="scanScreenServants()">实机扫描当前从者与礼装</button>
+                <button class="btn" onclick="document.getElementById('chaldea-file-input').click()">导入抓包文件 (.json/.har)</button>
+              </div>
+            </div>
+
+            <div class="card" id="capture-library-card">
+              <div class="card-header">
+                <span class="card-title">抓包 JSON 仓库</span>
+                <button type="button" class="btn btn-sm" onclick="loadCaptureLibrary()">刷新列表</button>
+              </div>
+              <div class="chaldea-acquire-row">
+                <label for="capture-filter-region" class="card-subtitle">区服</label>
+                <select id="capture-filter-region" class="select-control" onchange="syncCaptureFilterAccounts(); loadCaptureLibrary()">
+                  <option value="">全部区服</option>
+                  <option value="CN">国服 (CN)</option>
+                  <option value="JP">日服 (JP)</option>
+                </select>
+                <label for="capture-filter-account" class="card-subtitle">账号</label>
+                <select id="capture-filter-account" class="select-control" onchange="loadCaptureLibrary()" style="min-width: 190px;">
+                  <option value="__ALL__">全部账号</option>
+                  <option value="">默认档案</option>
+                </select>
+              </div>
+              <div id="capture-library-feedback" class="chaldea-feedback" hidden></div>
+              <div id="capture-library-list" style="font-size: 13px; color: var(--text-muted); margin-top: 8px;">正在加载抓包文件...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 7: 多账号管理 -->
+        <div id="tab-accounts" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">多账号管理</h2>
+              <p class="section-desc">国服与日服账号独立隔离，后台任务绑定当前设备并支持多设备并行启动。</p>
+            </div>
+            <a href="/accounts.html" target="_blank" rel="noopener" class="btn btn-sm">在独立窗口打开 ↗</a>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">添加新账号</span>
+            </div>
+            <form id="multi-create-form" class="toolbar-row">
+              <input id="multi-create-name" class="chaldea-input" required maxlength="60" placeholder="账号名称（如：国服大号 / 日服小号）" style="flex:1;min-width:200px;">
+              <select id="multi-create-region" class="select-control" aria-label="区服">
+                <option value="CN">国服 (CN)</option>
+                <option value="JP">日服 (JP)</option>
+              </select>
+              <button type="submit" class="btn btn-primary">添加账号</button>
+            </form>
+            <div id="multi-accounts-error" style="color:#fca5a5;font-size:12.5px;margin-top:8px;"></div>
+          </div>
+
+          <div id="multi-accounts-empty" class="section-desc">暂无托管账号，添加后可分别导入资料、切换当前操作账号或启动并行挂机任务。</div>
+          <div id="multi-accounts-list"></div>
+        </div>
+
+        <!-- Tab 8: 设置与连接 -->
+        <div id="tab-settings" class="tab-content">
+          <div class="page-header">
+            <div>
+              <h2 class="section-title">设置与连接</h2>
+              <p class="section-desc">管理模拟器 ADB 连接状态与客户端进程控制。</p>
+            </div>
+            <button class="btn btn-sm" onclick="refreshDevices()">刷新设备列表</button>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">已检测到的设备</span>
+            </div>
+            <div id="settings-device-list">正在刷新...</div>
+          </div>
+          <div class="card card-danger">
+            <div class="card-header">
+              <span class="card-title" style="color: #fca5a5;">客户端电源控制</span>
+            </div>
+            <p class="section-desc" style="margin-bottom:12px;">结束所有后台服务并彻底关闭本客户端窗口。</p>
+            <button class="btn btn-danger" onclick="exitClient()">彻底退出并关闭客户端</button>
+          </div>
+        </div>
+
       </div>
 
-      <!-- Tab 7: 设置 -->
-      <div id="tab-settings" class="tab-content">
-        <h2 class="section-title">⚙️ 设置与连接管理</h2>
-        <p class="section-desc">配置模拟器端口与 ADB 路径。</p>
-        <div class="card">
-          <div class="card-title" style="margin-bottom: 12px;">已检测到的设备列表</div>
-          <div id="settings-device-list">正在刷新...</div>
+      <!-- 右侧工作台 (视讯监控与实时终端，支持折叠) -->
+      <aside class="workbench">
+        <div class="preview-box">
+          <div class="preview-header">
+            <span>实机画面监视</span>
+            <button class="btn btn-sm" onclick="refreshScreen()">刷新</button>
+          </div>
+          <img id="live-screen" class="screen-img" style="display:none" alt="模拟器实时画面">
+          <div id="preview-status" role="status">正在获取画面…</div>
         </div>
-        <div class="card" style="border-color: rgba(248, 81, 73, 0.3);">
-          <div class="card-title" style="color: #f85149; margin-bottom: 8px;">客户端电源控制</div>
-          <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">结束所有后台服务并彻底关闭本客户端窗口。</p>
-          <button class="btn" style="background: rgba(248, 81, 73, 0.2); border-color: #f85149; color: #ff7b72;" onclick="exitClient()">彻底退出并关闭客户端</button>
-        </div>
-      </div>
 
-    </div>
-
-    <!-- 右侧工作台 (视讯监控与实时终端) -->
-    <aside class="workbench">
-      <div class="preview-box">
-        <div class="preview-header">
-          <span>实机画面监视 (Live Preview)</span>
-          <button class="btn" style="padding: 4px 8px; font-size: 11px;" onclick="refreshScreen()">手动刷新</button>
+        <div class="log-box">
+          <div class="log-header">
+            <span>运行控制台</span>
+            <div class="log-header-actions">
+              <span id="run-status-badge" class="status-badge">待机中</span>
+              <button type="button" class="btn btn-sm" onclick="clearLogTerminal()">清空</button>
+            </div>
+          </div>
+          <div class="log-terminal" id="log-terminal">
+            <div class="log-line"><span class="log-time">[系统]</span> FGO MAA 客户端已启动。</div>
+          </div>
         </div>
-        <img id="live-screen" class="screen-img" style="display:none" alt="模拟器实时画面">
-        <div id="preview-status" role="status">正在获取画面…</div>
-      </div>
-
-      <div class="log-box">
-        <div class="log-header">
-          <span>运行控制台输出</span>
-          <span id="run-status-badge" style="font-size: 11px; color: var(--text-muted);">待机中</span>
-        </div>
-        <div class="log-terminal" id="log-terminal">
-          <div class="log-line"><span class="log-time">[系统]</span> FGO MAA 客户端已启动。</div>
-        </div>
-      </div>
-    </aside>
-  </main>
+      </aside>
+    </main>
+  </div>
 
   <script>
     let currentTab = 'daily';
@@ -1186,6 +1718,30 @@
       }
     }
 
+    function switchSubTab(group, tab) {
+      document.querySelectorAll(`.subtab-btn[data-subtab-group="${group}"]`).forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.subtab === tab);
+      });
+      document.querySelectorAll(`.subtab-pane[data-subtab-group="${group}"]`).forEach(pane => {
+        pane.hidden = pane.dataset.subtab !== tab;
+      });
+    }
+
+    function toggleWorkbench() {
+      const container = document.getElementById('main-container');
+      const btn = document.getElementById('workbench-toggle-btn');
+      if (!container) return;
+      const collapsed = container.classList.toggle('workbench-collapsed');
+      if (btn) btn.classList.toggle('active', !collapsed);
+    }
+
+    function clearLogTerminal() {
+      const term = document.getElementById('log-terminal');
+      if (term) {
+        term.innerHTML = '<div class="log-line"><span class="log-time">[系统]</span> 日志显示已清空。</div>';
+      }
+    }
+
     function switchTab(tabId) {
       currentTab = tabId;
       if (tabId === 'chaldea') { loadBoundAccounts(); loadCaptureLibrary(); }
@@ -1193,10 +1749,11 @@
       if (tabId === 'event') loadEventQuests();
       document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
       document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-      document.getElementById('tab-' + tabId).classList.add('active');
+      const targetTab = document.getElementById('tab-' + tabId);
+      if (targetTab) targetTab.classList.add('active');
 
-      const idx = ['daily', 'weekly', 'quests', 'battle', 'teams', 'chaldea', 'accounts', 'settings'].indexOf(tabId);
-      if (idx >= 0) document.querySelectorAll('.nav-item')[idx].classList.add('active');
+      const navItem = document.querySelector(`.nav-item[data-tab="${tabId}"]`);
+      if (navItem) navItem.classList.add('active');
 
       // 更新大按钮文案
       const btnText = document.getElementById('main-btn-text');

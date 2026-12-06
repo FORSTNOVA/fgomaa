@@ -17,7 +17,32 @@ if getattr(sys, "frozen", False):
 from src.core.path_helper import get_install_dir, get_resource_path
 
 
+def _enable_high_dpi():
+    """Declare Per-Monitor V2 DPI awareness before any WinForms/WebView2 window is created."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = ctypes.c_bool
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 def main():
+    _enable_high_dpi()
     root = get_install_dir()
     profile = root / ".app_profile"
     profile.mkdir(exist_ok=True)
