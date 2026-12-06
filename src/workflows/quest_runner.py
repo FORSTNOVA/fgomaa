@@ -30,7 +30,7 @@ class QuestTarget(BaseModel):
     war: str
     spot: str
     name: str
-    kind: Literal['free', 'daily', 'event']
+    kind: Literal['free', 'daily', 'event', 'friendship']
     runs: int
     ap_per_run: int | None = None
 
@@ -51,6 +51,7 @@ class QuestRunReport(BaseModel):
 
 def quest_catalog(parser):
     from src.strategy.quest_catalog import quest_bindings
+    from src.strategy.rank_up import is_rank
     from src.strategy.chapter_navigation import supports_navigation
     from src.strategy.event_navigation import supports_navigation as supports_event,resolve_spot
     from time import time
@@ -94,7 +95,7 @@ def quest_catalog(parser):
                      'recommend_lv':entry.get('recommend_lv',''),
                      'kind':kind, 'ap_per_run':ap, 'supported':not reason,
                      'reason':reason, 'source':entry.get('source',''), 'war_id':entry.get('war_id'),
-                     'navigation_supported':(kind=='free' and supports_navigation(entry)) or (kind=='event' and supports_event(entry))})
+                     'navigation_supported':is_rank(entry) or (kind=='free' and supports_navigation(entry)) or (kind=='event' and supports_event(entry))})
     return rows
 
 
@@ -167,12 +168,9 @@ class QuestRunner:
             if cancel_event.is_set():
                 raise RuntimeError('任务已取消')
             if not preview_only:
-                devices = self.device_mgr.get_connected_devices(auto_connect=True)
-                matches = [d for d in devices if d.serial == device_serial] if device_serial else devices
-                if len(matches) != 1:
-                    raise ValueError('请选择一个明确的在线设备')
-                report.device_serial = matches[0].serial
-                ctrl = FGOController(device_serial=matches[0].serial, adb_path=self.device_mgr.adb_path,
+                device = self.device_mgr.select_device(device_serial)
+                report.device_serial = device.serial
+                ctrl = FGOController(device_serial=device.serial, adb_path=self.device_mgr.adb_path,
                                      cancel_event=cancel_event, log_callback=log)
             engine = SmartEngine(controller=ctrl, chaldea_parser=self.parser, cancel_event=cancel_event, log_callback=log)
             engine.quest_progress_callback = stage

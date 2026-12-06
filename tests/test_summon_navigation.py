@@ -2,8 +2,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
+from src.core.controller import FGOController
 from src.strategy.screen_detector import GameScreen, ScreenDetector
 from src.strategy.smart_engine import SmartEngine
 from src.workflows.daily_runner import DailyRunner
@@ -18,6 +19,14 @@ def details(*words):
 
 
 class TestSummonNavigation(unittest.TestCase):
+    def test_open_bottom_bar_takes_priority_over_map(self):
+        words = [word("关闭", 163, 63), word("Ordeal Call III", 1660, 100),
+                 word("关闭", 1780, 708), word("终端", 204, 961), word("召唤", 960, 962), word("好友", 1468, 964)]
+        with patch.object(ScreenDetector, "run_ocr", return_value=words):
+            screen, _, details = ScreenDetector.detect(Image.new("RGB", (1920,1080), "gray"))
+        self.assertEqual(screen, GameScreen.BOTTOM_MENU)
+        self.assertEqual(details["menu_entries"]["召唤"], (960,962))
+
     def engine(self):
         return SmartEngine(controller=MagicMock(), log_callback=lambda _: None)
 
@@ -59,6 +68,25 @@ class TestSummonNavigation(unittest.TestCase):
             word("期间限定", y=250), word("友情点召唤"), word("消耗友情点", y=870)], "fp"))
         self.assertFalse(SmartEngine._is_summon_pool([word("期間限定友情池"), word("友情点召唤")], "fp"))
 
+    def test_live_fp_banners_share_title_but_only_center_identifies_events(self):
+        title = word("友情点召唤", 959, 594)
+        regular = [word("并非「限时复刻崂崂叻", 238, 525), title,
+                   word("Order联动活动友情点召唤。", 172, 660), word("友情点召唤", 1000, 987)]
+        self.assertTrue(SmartEngine._is_summon_pool(regular, "fp"))
+        for x, subtitle in [(615, "复刻崂崂刃吻邪马台国2021"), (679, "联动活动"), (688, "岸波自野女性推荐召唤")]:
+            with self.subTest(subtitle=subtitle):
+                ocr = [title, word("限时", x, 506), word(subtitle, 1100, 509), word("友情点召唤", 1287, 987)]
+                self.assertFalse(SmartEngine._is_summon_pool(ocr, "fp"))
+                self.assertIn(subtitle, SmartEngine._fp_banner(ocr))
+
+    def test_fp_switch_closes_overview_before_using_underlying_banner(self):
+        engine = self.engine()
+        overlay = details(word("点击对应横幅将移动至对应召唤界面", 941, 243),
+                          word("关闭", 163, 63), word("关闭", 960, 846), word("友情点召唤"))
+        engine.get_current_screen = MagicMock(return_value=(GameScreen.SUMMON_SCREEN, details(word("友情点召唤"))))
+        self.assertTrue(engine.switch_summon_pool("fp", overlay))
+        self.assertEqual(engine.ctrl.click.call_args.args, (960, 846))
+
     def test_multiple_identical_limited_pools_do_not_stop_story_search(self):
         engine = self.engine()
         limited = details(word("期间限定友情池"), word("友情点召唤"))
@@ -93,11 +121,56 @@ class TestSummonNavigation(unittest.TestCase):
         self.assertTrue(engine.switch_summon_pool("story", details(word("活动卡池"))))
         self.assertEqual([c.args for c in engine.ctrl.click.call_args_list], [(70, 540)] * 3)
 
+    def switch_arrow_click(self, size, image, pool):
+        engine = self.engine()
+        engine.ctrl.width, engine.ctrl.height = size
+        engine.ctrl.BASE_WIDTH = FGOController.BASE_WIDTH
+        engine.ctrl.centered_x = FGOController.centered_x.__get__(engine.ctrl)
+        engine._last_screen_image = image
+        start, target = ("活动卡池", "剧情召唤") if pool == "story" else ("剧情召唤", "友情点召唤")
+        engine.get_current_screen = MagicMock(return_value=(GameScreen.SUMMON_SCREEN, details(word(target))))
+        self.assertTrue(engine.switch_summon_pool(pool, details(word(start))))
+        engine.ctrl.click.assert_called_once()
+        return engine.ctrl.click.call_args.args
+
+    def test_ultrawide_arrow_click_uses_visual_chevron_pair(self):
+        image = Image.new("RGB", (1920, 1080), (12, 18, 25))
+        draw = ImageDraw.Draw(image)
+        for x, y, direction in [(151, 543, -1), (179, 543, -1), (1740, 536, 1), (1768, 536, 1)]:
+            draw.line([(x - direction * 12, y - 26), (x + direction * 12, y),
+                       (x - direction * 12, y + 26)], fill=(235, 250, 255), width=7)
+        # These larger, aligned components satisfy the pair criteria except for aspect ratio.
+        for x in (24, 75):
+            draw.rectangle((x, 522, x + 44, 557), fill="white")
+        raw = image.resize((2640, 1216))
+        for pool, expected in [("story", (165, 543)), ("fp", (1754, 536))]:
+            with self.subTest(pool=pool):
+                x, y = self.switch_arrow_click(raw.size, raw, pool)
+                self.assertAlmostEqual(x, expected[0], delta=2)
+                self.assertAlmostEqual(y, expected[1], delta=2)
+
+    def test_arrow_click_without_screenshot_uses_screen_aspect(self):
+        for size, left, right in [((2640, 1216), 174, 1746), ((1920, 1080), 70, 1850)]:
+            for pool, x in [("story", left), ("fp", right)]:
+                with self.subTest(size=size, pool=pool):
+                    self.assertEqual(self.switch_arrow_click(size, None, pool), (x, 540))
+
     def test_special_fp_tab_is_not_selected_as_regular(self):
         engine = self.engine()
         engine.get_current_screen = MagicMock(return_value=(GameScreen.SUMMON_SCREEN, details(word("友情点召唤"))))
         self.assertTrue(engine.switch_summon_pool("fp", details(word("剧情召唤"), word("特殊友情点召唤", 1000, 986))))
-        self.assertEqual(engine.ctrl.click.call_args.args, (70, 540))
+        self.assertEqual(engine.ctrl.click.call_args.args, (1850, 540))
+
+    def test_story_changes_fp_search_direction_and_keeps_it_through_limited_pools(self):
+        engine = self.engine()
+        limited = details(word("期间限定"), word("友情点召唤"))
+        engine.get_current_screen = MagicMock(side_effect=[
+            (GameScreen.SUMMON_SCREEN, details(word("根据游戏的进度"))),
+            (GameScreen.SUMMON_SCREEN, limited),
+            (GameScreen.SUMMON_SCREEN, limited),
+            (GameScreen.SUMMON_SCREEN, details(word("友情点召唤")))])
+        self.assertTrue(engine.switch_summon_pool("fp", details(word("限时卡池"), word("剧情召唤", y=986))))
+        self.assertEqual([c.args for c in engine.ctrl.click.call_args_list], [(70, 540)] + [(1850, 540)] * 3)
 
     def test_switch_success_requires_fresh_target_body(self):
         engine = self.engine()
@@ -203,7 +276,7 @@ class TestSummonNavigation(unittest.TestCase):
 
     def test_runner_does_not_log_completion_after_failure(self):
         mgr = MagicMock()
-        mgr.get_connected_devices.return_value = [SimpleNamespace(serial="test", model="test")]
+        mgr.select_device.return_value = SimpleNamespace(serial="test", model="test")
         with patch("src.workflows.daily_runner.FGOController"), patch("src.workflows.daily_runner.SmartEngine") as engine:
             engine.return_value.run_reactive_daily.return_value = False
             engine.return_value.active_strategy = None

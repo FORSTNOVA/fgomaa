@@ -9,6 +9,8 @@ import numpy as np
 
 from src.core.path_helper import get_resource_path
 from src.strategy.anchor_verifier import AnchorVerifier
+from src.strategy.auto_party_assembler import stage_point, to_stage_image
+from src.strategy.ap_recovery import button_point
 from src.strategy.screen_detector import ScreenDetector
 
 
@@ -34,9 +36,7 @@ class ServantPicker:
 
     def frame(self):
         img = self.ctrl.wait_for_still(timeout=1.6, min_still_duration=0.2)
-        if img.size != (1920, 1080):
-            img = img.resize((1920, 1080))
-        return img
+        return to_stage_image(img)
 
     def wait_ocr(self, predicate):
         """切换页面时有限等待新的识别帧，只核对状态，不重复点击。"""
@@ -48,6 +48,19 @@ class ServantPicker:
                 return ocr
             self.ctrl._safe_sleep(.2)
         return None
+
+    def filter_footer(self, ocr, label, region, center):
+        point = self.button(ocr, label, region=region)
+        if point:
+            return point
+        frame = self.frame()
+        rows = ScreenDetector.run_ocr(frame)
+        if self.button(rows, "筛选设定") is None:
+            return None
+        try:
+            return button_point(rows, label, region, center, .65, image=frame)
+        except ValueError:
+            return None
 
     @staticmethod
     def is_picker(ocr):
@@ -151,15 +164,26 @@ class ServantPicker:
             diffs.append(AnchorVerifier.compute_frame_diff(before, after, roi=roi))
         return max(diffs) if diffs else AnchorVerifier.compute_frame_diff(before, after, roi=cls.GRID)
 
-    def set_filter_button(self, label, desired=True):
+    def set_filter_button(self, label, desired=True, *, initial=None):
+        previous_pos = None
         for attempt in range(2):
             if self.cancelled():
                 return False
-            img = self.frame()
-            ocr = self.filter_ocr(img, [label])
+            if attempt == 0 and initial is not None:
+                img, ocr = initial
+            else:
+                img = self.frame()
+                ocr = self.filter_ocr(img, [label])
             if self.button(ocr, "筛选设定") is None:
                 return False
             pos = self.button(ocr, label, region=(200, 200, 1680, 880))
+            if pos is None and attempt and previous_pos and label.startswith("★"):
+                # 白色选中态可能漏读稀有度。另一个同排星级按钮确认位置没有滚动。
+                same_row = any(re.fullmatch(r"★[1-5]", text.strip()) and
+                               abs(sum(p[1] for p in box)/4 - previous_pos[1]) < 12
+                               for box, text, score in ocr if score >= .55)
+                if same_row:
+                    return self.button_selected(img, previous_pos) is desired
             if pos is None:
                 return False
             selected = self.button_selected(img, pos)
@@ -167,12 +191,14 @@ class ServantPicker:
                 return True
             if selected is None or attempt:
                 return False
-            self.ctrl.click(*pos, delay_after=0.4)
+            previous_pos = pos
+            self.ctrl.click(*stage_point(self.ctrl, *pos), delay_after=0.4)
         return False
 
     def select_filter_group(self, target, labels):
         img = self.frame()
         ocr = self.filter_ocr(img, labels)
+        initial = (img, ocr)
         for label in labels:
             pos = self.button(ocr, label, region=(200, 200, 1680, 880))
             if pos is None:
@@ -182,15 +208,18 @@ class ServantPicker:
             selected = self.button_selected(img, pos)
             if selected is None:
                 return False
-            if selected != (label == target) and not self.set_filter_button(label, label == target):
-                return False
+            if selected != (label == target):
+                if not self.set_filter_button(label, label == target, initial=initial):
+                    return False
+                initial = None
         return True
 
     def apply_filters(self, svt_id):
         path = get_resource_path("data/servant_filter_metadata.json")
         metadata = json.loads(path.read_text(encoding="utf-8")).get(str(svt_id), {}) if path.exists() else {}
         class_label = CLASS_LABELS.get(metadata.get("className"))
-        rarity = metadata.get("rarity")
+        # 玛修的星级会随主线进度变化，基础星级会排除已升星的同一从者。
+        rarity = None if svt_id == 800100 else metadata.get("rarity")
         rarity_label = f"★{rarity}" if isinstance(rarity, int) and 1 <= rarity <= 5 else None
         ocr = self.wait_ocr(lambda rows: self.button(rows, "筛选设定") is not None or
                             (self.is_picker(rows) and self.button(rows, "筛选", region=(1000, 130, 1630, 250)) is not None))
@@ -204,16 +233,16 @@ class ServantPicker:
             pos = self.button(ocr, "筛选", region=(1000, 130, 1630, 250))
             if pos is None:
                 return False
-            self.ctrl.click(*pos, delay_after=0.5)
+            self.ctrl.click(*stage_point(self.ctrl, *pos), delay_after=0.5)
             ocr = self.wait_ocr(lambda rows: self.button(rows, "筛选设定") is not None)
             if ocr is None:
                 return False
         if self.button(ocr, "筛选设定") is None:
             return False
-        reset = self.button(ocr, "回到初始设定", region=(100, 880, 800, 1050))
+        reset = self.filter_footer(ocr, "回到初始设定", (100, 880, 800, 1050), (337, 952))
         if reset is None:
             return False
-        self.ctrl.click(*reset, delay_after=0.4)
+        self.ctrl.click(*stage_point(self.ctrl, *reset), delay_after=0.4)
         # 重置隐藏的技能/属性等旧条件，再滚回筛选顶部。
         for _ in range(30):
             if self.cancelled():
@@ -223,7 +252,8 @@ class ServantPicker:
                 return False
             if self.button(ocr, "稀有度") is not None:
                 break
-            self.ctrl.swipe(1000, 300, 1000, 800, duration_ms=300)
+            swipe_x = stage_point(self.ctrl, 1000, 300)[0]
+            self.ctrl.swipe(swipe_x, 300, swipe_x, 800, duration_ms=300)
         else:
             return False
         if rarity_label and not self.select_filter_group(rarity_label, [f"★{n}" for n in range(1, 6)]):
@@ -235,7 +265,8 @@ class ServantPicker:
                 ocr = self.filter_ocr(self.frame(), [class_label])
                 if self.button(ocr, class_label, region=(200, 200, 1680, 880)):
                     break
-                self.ctrl.swipe(1000, 780, 1000, 400, duration_ms=300)
+                swipe_x = stage_point(self.ctrl, 1000, 780)[0]
+                self.ctrl.swipe(swipe_x, 780, swipe_x, 400, duration_ms=300)
             else:
                 return False
             if not self.select_filter_group(class_label, CLASS_LABELS.values()):
@@ -245,10 +276,10 @@ class ServantPicker:
         else:
             self.log(f"  [筛选] 目标条件：{class_label or '不限职阶'} / {rarity_label or '不限稀有度'}")
         ocr = ScreenDetector.run_ocr(self.frame())
-        pos = self.button(ocr, "决定", region=(1200, 880, 1800, 1050))
+        pos = self.filter_footer(ocr, "决定", (1200, 880, 1800, 1050), (1580, 952))
         if pos is None or self.button(ocr, "筛选设定") is None or self.cancelled():
             return False
-        self.ctrl.click(*pos, delay_after=0.6)
+        self.ctrl.click(*stage_point(self.ctrl, *pos), delay_after=0.6)
         return self.wait_ocr(self.is_picker) is not None
 
     def to_top(self, deadline):
@@ -261,7 +292,8 @@ class ServantPicker:
             pos = self.scroll_position(img)
             if pos is not None and pos <= 0.015:
                 return True
-            self.ctrl.swipe(1000, 360, 1000, 920, duration_ms=350)
+            swipe_x = stage_point(self.ctrl, 1000, 360)[0]
+            self.ctrl.swipe(swipe_x, 360, swipe_x, 920, duration_ms=350)
             after = self.frame()
             diff = self.list_frame_diff(img, after, ocr)
             still = still + 1 if diff < 0.004 else 0
@@ -296,7 +328,7 @@ class ServantPicker:
                 remove = ScreenDetector.find_text_coordinate(ocr, "卸除", region=(pt[0] - 130, pt[1], pt[0] + 130, min(1080, pt[1] + 220)))
                 if remove is None:
                     self.log(f"  [视觉锁定] 第{page}屏找到【{svt_name}】(score={score:.2f})，点击后交由编队槽位复核。")
-                    self.ctrl.click(*pt, delay_after=1.0)
+                    self.ctrl.click(*stage_point(self.ctrl, *pt), delay_after=1.0)
                     return True
             pos = self.scroll_position(img)
             if pos is not None and pos >= 0.985:
@@ -311,7 +343,8 @@ class ServantPicker:
             previous = img
             previous_ocr = ocr
             self.log(f"  [列表导航] 继续向下查找，第{page}屏（直到列表底部）...")
-            self.ctrl.swipe(1000, 850, 1000, 350, duration_ms=350)
+            swipe_x = stage_point(self.ctrl, 1000, 850)[0]
+            self.ctrl.swipe(swipe_x, 850, swipe_x, 350, duration_ms=350)
         if self.cancelled():
             return False
         # 未找到只能失败，返回编队页也不能视为选人成功。
@@ -319,7 +352,7 @@ class ServantPicker:
         if self.is_picker(ocr):
             close = self.button(ocr, "关闭", region=(0, 0, 350, 160))
             if close:
-                self.ctrl.click(*close, delay_after=0.8)
+                self.ctrl.click(*stage_point(self.ctrl, *close), delay_after=0.8)
         self.log(f"  [选人失败] 未选入【{svt_name}】，不会继续出击。")
         return False
 
@@ -334,7 +367,24 @@ class ServantPicker:
                 continue
             # 倒置等级栏需要按原图方向重读，不能把06/06猜成90/90。
             level = re.search(r"(?<!\d)(\d{1,3})/(\d{1,3})(?!\d)", token)
+            center = min((270,550,835,1120,1405,1690),key=lambda value:abs(value-x))
+            roi = (max(140,center-135),max(275,int(y)-40),min(1800,center+135),min(1065,int(y)+240))
+            result = self.assembler.match_servant_in_region(
+                img, svt_id=svt_id, roi=roi, scales=[1.65,1.75,1.85,1.95,2.05],threshold=.72)
+            if not result[0]:
+                continue
             if confidence < .55 or not level or int(level[1]) != target_lv:
+                # 昵称、星形图标和闪光会改变整行检测框。先直接核对同张卡的数字区。
+                mid_y = round(sum(pt[1] for pt in box)/len(box))
+                right = round(max(pt[0] for pt in box))
+                digits = img.crop((right-100,mid_y-16,right+4,mid_y+20)).convert("RGB")
+                values,_ = ScreenDetector.get_ocr().text_recognizer([
+                    np.asarray(digits.resize((digits.width*k,digits.height*k))) for k in (1,2)])
+                if len(values)==2 and values[0][0]==values[1][0] and min(s for _,s in values)>=.70:
+                    match = re.fullmatch(r"(\d{1,3})/(\d{1,3})",values[0][0])
+                    if match and int(match[1])==target_lv and target_lv<=int(match[2])<=120:
+                        candidates.append(result)
+                        continue
                 x1, y1 = min(p[0] for p in box), min(p[1] for p in box)
                 x2, y2 = max(p[0] for p in box), max(p[1] for p in box)
                 crop = img.crop((max(0,x1-10),max(0,y1-8),min(1920,x2+10),min(1080,y2+8))).convert("RGB")
@@ -358,10 +408,5 @@ class ServantPicker:
                 level = re.search(r"(\d+)/(\d+)",f"{actual}/{cap}")
             if not level or int(level[1]) != target_lv or not target_lv <= int(level[2]) <= 120:
                 continue
-            center = min((270,550,835,1120,1405,1690),key=lambda value:abs(value-x))
-            roi = (max(140,center-135),max(275,int(y)-40),min(1800,center+135),min(1065,int(y)+240))
-            result = self.assembler.match_servant_in_region(
-                img, svt_id=svt_id, roi=roi, scales=[1.65,1.75,1.85,1.95,2.05],threshold=.72)
-            if result[0]:
-                candidates.append(result)
+            candidates.append(result)
         return max(candidates,key=lambda result:result[1]) if candidates else (False,0.0,(0,0))

@@ -1,0 +1,123 @@
+{
+  "quest": {
+    "id": 911100501,
+    "phase": 3,
+    "flags": [],
+    "restrictions": [],
+    "stages": [
+      {
+        "fieldAis": [
+          {
+            "day": 0,
+            "id": 802190
+          }
+        ],
+        "enemies": [
+          {
+            "deck": "enemy",
+            "deckId": 2,
+            "npcId": 800726,
+            "hp": 116455,
+            "enemyScript": {
+              "appear": true,
+              "shift": [
+                800727
+              ]
+            },
+            "svt": {
+              "id": 9933400,
+              "className": "ruler"
+            },
+            "ai": {
+              "aiId": 802110
+            }
+          },
+          {
+            "deck": "shift",
+            "deckId": 1,
+            "npcId": 800727,
+            "hp": 203840,
+            "enemyScript": {
+              "shiftClear": []
+            },
+            "svt": {
+              "id": 9933400,
+              "className": "ruler"
+            },
+            "ai": {
+              "aiId": 802120
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "turn": 1,
+      "wave": 1,
+      "enemy_slots": [
+        null,
+        116455,
+        null
+      ],
+      "np_servant": 1,
+      "np_before_attack": 100.0,
+      "damage": [
+        {
+          "target": "ホワイトキメラ",
+          "hp": 116455,
+          "damage": 137421,
+          "np_gain": 41.23,
+          "overkill_hits": 1
+        }
+      ],
+      "break_gandr": {
+        "npc_id": 800727,
+        "slot": 2,
+        "hp": 203840,
+        "skill_id": 980005,
+        "buff_id": 178,
+        "can_attack": false
+      }
+    },
+    {
+      "turn": 2,
+      "wave": 1,
+      "enemy_slots": [
+        null,
+        203840,
+        null
+      ],
+      "np_servant": 1,
+      "np_before_attack": 100.0,
+      "damage": [
+        {
+          "target": "ホワイトキメラ",
+          "hp": 203840,
+          "damage": 225828,
+          "np_gain": 64.88,
+          "overkill_hits": 1
+        }
+      ]
+    }
+  ],
+  "trace": [
+    {
+      "type": "presentation",
+      "wave": 1,
+      "turn": 1,
+      "timing": "field:turnStart",
+      "node": "802190:2",
+      "action": "none"
+    },
+    {
+      "type": "presentation",
+      "wave": 1,
+      "turn": 2,
+      "timing": "field:turnStart",
+      "node": "802190:2",
+      "action": "none"
+    }
+  ]
+}

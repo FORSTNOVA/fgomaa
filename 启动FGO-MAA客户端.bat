@@ -6,8 +6,8 @@ echo =======================================================
 echo          正在启动 FGO MAA 现代化客户端...
 echo =======================================================
 
-if exist "%~dp0dist\FGO-MAA\FGO-MAA.exe" (
-    start "" "%~dp0dist\FGO-MAA\FGO-MAA.exe"
+if exist "%~dp0FGO-MAA-Release\FGO-MAA.exe" (
+    start "" "%~dp0FGO-MAA-Release\FGO-MAA.exe"
     exit /b 0
 )
 

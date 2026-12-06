@@ -4,6 +4,7 @@ Unit tests for screen detector fixes & party confirm recognition
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 from PIL import Image
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -15,6 +16,30 @@ sys.path.insert(0, str(root_dir))
 from src.strategy.screen_detector import ScreenDetector, GameScreen
 from src.strategy.team_detector import TeamDetector
 from src.strategy.battle_plans import BattlePlanManager
+
+
+def test_continue_after_defeat_is_not_trophy_settlement():
+    frame = Image.new("RGB", (1920, 1080), (50, 50, 50))
+    def row(label, x, y):
+        return ([[x-40,y-8],[x+40,y-8],[x+40,y+8],[x-40,y+8]], label, .95)
+
+    defeated = [
+        row("是否使用3划令咒或1个圣晶石续关?", 960, 332), row("撤退", 496, 486),
+        row("战利品", 959, 604), row("无法获得战利品", 959, 720),
+    ]
+    with patch.object(ScreenDetector, "run_ocr", return_value=defeated):
+        screen, _, details = ScreenDetector.detect(frame)
+        assert screen is GameScreen.BATTLE_DEFEAT
+        assert "close_coord" not in details
+
+    with patch.object(ScreenDetector, "run_ocr", return_value=defeated[2:]):
+        screen, _, _ = ScreenDetector.detect(frame)
+        assert screen is not GameScreen.BATTLE_RESULT
+
+    with patch.object(ScreenDetector, "run_ocr", return_value=[
+        row("战利品", 959, 100), row("下一步", 1614, 978),
+    ]):
+        assert ScreenDetector.detect(frame)[0] is GameScreen.BATTLE_RESULT
 
 
 def test_event_banner_not_combat():

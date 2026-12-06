@@ -26,6 +26,56 @@ def fixture():
 
 
 class TestLowHpCandidates(unittest.TestCase):
+    def test_kintoki_guest_rotation_matches_each_phase_and_requires_equipment(self):
+        from src.strategy.low_hp_planner import kintoki_oe_candidates
+        parser, base, _ = fixture()
+        for sid in (1001600, 202000, 2800100):
+            parser.servants[sid] = ServantProfile(svt_id=sid, name=str(sid), lv=90)
+        parser.craft_essences = {cid: CraftEssenceProfile(ce_id=cid, name=str(cid))
+                                 for cid in (9400340, 9403680, 9404940)}
+        guest = {'svt': {'id': 601900, 'name': '风魔小太郎'}}
+        for phase, actors, order_change_turn in ((1, [1, 2, 1], 1), (2, [1, 2, 2, 1], 2)):
+            plan, = kintoki_oe_candidates(base, parser, phase, guest)
+            self.assertEqual(plan.party_servant_ids[3], 601900)
+            self.assertEqual(plan.slot3_friend_support, '风魔小太郎')
+            self.assertEqual([turn.np_servant for turn in plan.strategy.turns.values()], actors)
+            self.assertEqual([(n, m.swap) for n, turn in plan.strategy.turns.items()
+                              for m in turn.master_skills if m.swap], [(order_change_turn, [3, 4])])
+        self.assertEqual(plan.strategy.id, 'reinforcement_four_batches')
+        del parser.craft_essences[9404940]
+        self.assertEqual(kintoki_oe_candidates(base, parser, 2, guest), [])
+        self.assertEqual(kintoki_oe_candidates(base, parser, 1, {'svt': {'id': 602100}}), [])
+
+    def test_gladiator_nitocris_borrows_castoria_only_for_the_opening_fight(self):
+        parser, base, _ = fixture()
+        enemies = [{'hp': 18398, 'svt': {'className': 'assassin'}} for _ in range(3)]
+        quest = {'id': 91700501, 'phase': 1, 'stages': [{'enemies': enemies}]}
+        candidate = rotation_candidates(base, parser, quest)[0]
+        self.assertEqual(candidate.party_servant_ids, {1: 501200, 2: 2300500, 3: 504500})
+        self.assertIn('卡斯特', candidate.slot3_friend_support)
+        turn = candidate.strategy.turns[1]
+        self.assertEqual(turn.np_servant, 1)
+        self.assertEqual([(a.servant, a.skill) for a in turn.skills], [(1, 1), (1, 2)])
+        self.assertFalse(turn.master_skills)
+        for other in ({**quest, 'phase': 2}, {**quest, 'id': 91700601}):
+            with self.subTest(quest=other['id'], phase=other['phase']):
+                self.assertEqual(rotation_candidates(base, parser, other)[0].party_servant_ids[3], 2300500)
+
+    def test_guest_loop_can_use_damage_ce_and_reserve_targeted_charges(self):
+        from src.strategy.low_hp_planner import npc_arts_loop_candidates
+        parser, base, quest = fixture()
+        for sid in (1100900, 504500, 2800100):
+            parser.servants[sid] = ServantProfile(svt_id=sid, lv=90, skill_lv1=10, skill_lv2=10, skill_lv3=10)
+        parser.craft_essences = {9400480: CraftEssenceProfile(ce_id=9400480, name='黑之圣杯', np_damage_up=80)}
+        quest['stages'] = quest['stages'][:2]
+        quest['flags'] = []
+        guest = {'svt': {'id': 501200, 'name': '尼托克丽丝'}}
+        plans = npc_arts_loop_candidates(base, parser, quest, guest)
+        plan = next(p for p in plans if p.slot1_svt_id == 1100900)
+        self.assertEqual(plan.slot1_ce_detail['ce_id'], 9400480)
+        self.assertEqual([t.np_servant for t in plan.strategy.turns.values()], [1, 1])
+        self.assertEqual([(a.servant,a.skill) for a in plan.strategy.turns[2].skills], [(2,2),(4,2),(4,3)])
+
     def test_three_dps_have_separate_np_turns_and_explicit_ids(self):
         parser, base, quest = fixture()
         candidates = rotation_candidates(base, parser, quest)
@@ -132,7 +182,8 @@ class TestControllerSelection(unittest.TestCase):
         self.ctrl._safe_sleep = MagicMock()
 
     def select(self, slot):
-        with patch("src.core.controller.AnchorVerifier.is_card_select_back_button_present", return_value=True), \
+        self.ctrl._read_skill_dialog = MagicMock(return_value=[])
+        with patch("src.core.controller.AnchorVerifier.is_attack_button_ready", return_value=True), patch("src.core.controller.AnchorVerifier.is_card_select_back_button_present", return_value=True), \
              patch("src.core.controller.AnchorVerifier.detect_command_card_colors", return_value=["Arts"] * 5):
             return self.ctrl.select_attack_and_np(slot)
 

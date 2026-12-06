@@ -12,6 +12,11 @@ def apply_engine_patches(source):
         if actual!=count:raise RuntimeError(f'Chaldea hook anchor changed: {relative} ({actual}, expected {count})')
         path.write_text(text.replace(old,new),encoding='utf-8')
 
+    replace('models/user.dart', '  int? fixedAtk;', '  List<int> questGuestTraits = const [];\n  int? fixedAtk;')
+    replace('models/user.dart', '      ..fixedAtk = fixedAtk', '      ..questGuestTraits = questGuestTraits\n      ..fixedAtk = fixedAtk')
+    replace('models/svt_entity.dart', '    if (playerSvtData?.supportType.isSupport == true) {',
+            '    if (playerSvtData?.supportType == SupportSvtType.npc) traits.addAll(playerSvtData!.questGuestTraits);\n'
+            '    if (playerSvtData?.supportType.isSupport == true) {')
     replace('../api/atlas.dart', '  const AtlasApi._();', """  const AtlasApi._();
   static Map<String, dynamic>? frozenCommonReleases;
   static Map<String, dynamic> frozenReleaseQuestRecords = {};""")
@@ -44,6 +49,9 @@ def apply_engine_patches(source):
         if line not in text:path.write_text(line+text,encoding='utf-8')
     replace('functions/damage.dart','..random = battleData.options.random',
         '..random = BattleEngineHooks.of(battleData)?.damageRoll?.call() ?? battleData.options.random')
+    replace('models/svt_entity.dart','      lossHp(turnEndDamage, lethal: true);',
+            '      final hpBeforeDot = hp;\n      lossHp(turnEndDamage, lethal: true);\n'
+            '      BattleEngineHooks.of(battleData)?.observeTurnEndDamage?.call(this, hpBeforeDot, hp, turnEndDamage);')
     replace('models/battle.dart','    final curResult = options.threshold <= activationRate;',
         '    final seeded = BattleEngineHooks.of(this)?.probability;\n    if (seeded != null) return seeded(activationRate);\n    final curResult = options.threshold <= activationRate;')
     methods={
@@ -60,6 +68,20 @@ def apply_engine_patches(source):
         replace('models/ai.dart',old,new)
     old='  Future<void> actTurnStart(BattleData battleData) async {'
     replace('models/ai.dart',old,old+"\n    if (BattleEngineHooks.of(battleData) != null) { await BattleEngineHooks.emit(battleData,'field:turnStart');return; }")
+    # The live turn-start field skill targets reinforcements that have just entered.
+    replace('models/battle.dart','    await fieldAi.actTurnStart(this);\n    await _replenishActors();',
+            '    if (BattleEngineHooks.of(this) == null) await fieldAi.actTurnStart(this);\n    await _replenishActors();')
+    # _nextWave records victory and returns false when no stage remains.
+    # A completed battle must not deal cards or run player-start effects again.
+    old='      addTurn = await _nextWave();'
+    replace('models/battle.dart',old,old+'\n      if (!addTurn && BattleEngineHooks.of(this) != null) return;')
+    old='    // start of ally turn\n    await withAction(() async {'
+    replace('models/battle.dart',old,'''    if (addTurn && BattleEngineHooks.of(this) != null) {
+      await fieldAi.actTurnStart(this);
+      await _removeDeadActors();
+    }
+
+''' + old)
     for method,timing in [('_endPlayerTurn','player_end'),('_endEnemyTurn','enemy_end')]:
         old=f'  Future<void> {method}() async {{'
         replace('models/battle.dart',old,old+f"\n    await BattleEngineHooks.emit(this,'{timing}');")
@@ -104,10 +126,48 @@ def apply_engine_patches(source):
         "        await actor.death(this);\n        if (BattleEngineHooks.of(this) != null && actor.hp > 0) continue;")
     replace('models/svt_entity.dart','  Future<void> death(BattleData battleData) async {',
         "  Future<void> death(BattleData battleData) async {\n    await BattleEngineHooks.emit(battleData,'dead',this);")
+    old = '          triggeredSkillIds.add(skillId);\n        }\n        await FunctionExecutor.executeFunctions('
+    replace('models/svt_entity.dart', old, old.replace('        await FunctionExecutor',
+            '        final finishObservation = BattleEngineHooks.of(battleData)?.observeTriggeredSkill?.call(this,skill.id,buffAction.name,opponent);\n'
+            '        await FunctionExecutor'))
+    old = '          consumedNp: consumedNp,\n        );\n        buff.setUsed(this, battleData);'
+    replace('models/svt_entity.dart', old, old.replace('        buff.setUsed', '        finishObservation?.call();\n        buff.setUsed'))
     replace('models/svt_entity.dart','    await activateBuff(battleData, BuffAction.functionEntry);',
         "    await activateBuff(battleData, BuffAction.functionEntry);\n    await BattleEngineHooks.emit(battleData,'entry',this);")
     replace('models/svt_entity.dart','    niceEnemy = nextShift;',
         "    await BattleEngineHooks.emit(battleData,'shift_before',this);\n    niceEnemy = nextShift;")
+    # HP shifts keep the battle actor's identity/target, but can replace its entire servant model.
+    # Reuse the same skill construction as initial deployment, including the quest's skill levels.
+    entity = (base/'models/svt_entity.dart').read_text(encoding='utf-8')
+    helper = '  static List<BattleSkillInfoData> _shiftDeckSkills(QuestEnemy enemy) => '
+    if helper not in entity:
+        start = entity.index('    svt.skillInfoList = [')
+        end = entity.index('    return svt;\n  }',start) + len('    return svt;\n  }')
+        original = entity[start:end]
+        skills = original.split(' = ',1)[1].split(';\n    return svt;',1)[0]
+        replace('models/svt_entity.dart',original,'    svt.skillInfoList = _shiftDeckSkills(enemy);\n'
+                '    return svt;\n  }\n\n'+helper+skills+';')
+    old = '    niceEnemy = nextShift;\n    await loadAi(battleData);'
+    replace('models/svt_entity.dart',old,'''    niceEnemy = nextShift;
+    if (svtId != nextShift.svt.id) {
+      svtId = nextShift.svt.id;
+      niceSvt = db.gameData.servantsById[svtId];
+      if (battleData.options.simulateEnemy && niceSvt == null) {
+        await loadEnemySvtData(battleData);
+      }
+      skillInfoList = _shiftDeckSkills(nextShift);
+    } else {
+      final skills = _shiftDeckSkills(nextShift);
+      for (int i=0;i<skills.length;i++) {
+        if (skills[i].skill?.id != skillInfoList[i].skill?.id || skills[i].skillLv != skillInfoList[i].skillLv) {
+          skillInfoList[i] = skills[i];
+        }
+      }
+    }
+    await loadAi(battleData);''')
+    replace('models/battle.dart','          if (options.simulateEnemy) {\n            await actor.loadEnemySvtData(this);',
+            '          if (options.simulateEnemy || (actor.shiftNpcIds.isNotEmpty && db.gameData.servantsById.containsKey(enemy.svt.id))) {\n'
+            '            await actor.loadEnemySvtData(this);')
     replace('models/svt_entity.dart','    if (gutsToApply != null) {',
         "    if (gutsToApply != null) {\n      await BattleEngineHooks.emit(battleData,'before_resurrection',this);")
     replace('functions/function_executor.dart','        case FuncType.fixCommandcard:',

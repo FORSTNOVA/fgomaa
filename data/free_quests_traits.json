@@ -108,6 +108,7 @@
       "evil": 1,
       "assassin": 1,
       "servant": 2,
+      "human_servant": 2,
       "lancer": 1,
       "chaotic": 1,
       "good": 1,
@@ -128,11 +129,14 @@
       "berserker": 1,
       "insane": 1,
       "humanoid": 1,
+      "sky_servant": 1,
+      "male": 1,
       "sky": 1,
       "divine": 1,
       "quest_clears": 1,
       "drops": 7
-    }
+    },
+    "repeatable": false
   },
   {
     "id": "orleans_la_charite",
@@ -189,6 +193,7 @@
       "lawful": 1,
       "divine": 1,
       "servant": 1,
+      "human_servant": 1,
       "human": 1,
       "good": 1,
       "dragon": 2,
@@ -235,6 +240,7 @@
       "evil": 1,
       "caster": 1,
       "servant": 1,
+      "human_servant": 1,
       "quest_clears": 1,
       "drops": 6
     }
@@ -257,6 +263,7 @@
       "king": 1,
       "evil": 1,
       "servant": 1,
+      "human_servant": 1,
       "berserker": 1,
       "quest_clears": 1,
       "drops": 7
@@ -281,6 +288,7 @@
       "king": 1,
       "lawful": 1,
       "servant": 1,
+      "human_servant": 1,
       "quest_clears": 1,
       "drops": 5
     }
@@ -380,6 +388,7 @@
       "balance": 3,
       "neutral": 1,
       "servant": 4,
+      "human_servant": 4,
       "roman": 1,
       "berserker": 3,
       "chaotic": 2,
@@ -437,9 +446,23 @@
       "king": 1,
       "neutral": 2,
       "servant": 2,
+      "human_servant": 2,
       "good": 1,
       "balance": 1,
       "berserker": 1,
+      "quest_clears": 1
+    }
+  },
+  {
+    "id": "atlas_cn_93040310",
+    "war": "奏章Ⅱ 不可逆废弃孔 伊底",
+    "spot": "西新宿",
+    "name": "伫立的摩天大楼",
+    "ap": 22,
+    "enemies_count": 8,
+    "traits": {
+      "sky_servant": 1,
+      "king": 1,
       "quest_clears": 1
     }
   }

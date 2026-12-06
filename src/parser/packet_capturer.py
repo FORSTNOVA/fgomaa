@@ -19,12 +19,91 @@ import ssl
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
+import zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Optional, Callable, Dict, Any, List
+from typing import Optional, Callable, Dict, Any, List, Tuple
 
 from src.core.path_helper import get_resource_path
+
+
+def _decompress_response_body(raw_bytes: bytes, content_encoding: str = "") -> bytes:
+    encoding = content_encoding.lower()
+    if "gzip" in encoding or raw_bytes.startswith(b"\x1f\x8b"):
+        return gzip.decompress(raw_bytes)
+    if "deflate" in encoding:
+        try:
+            return zlib.decompress(raw_bytes, 15)
+        except zlib.error:
+            return zlib.decompress(raw_bytes, -15)
+    if encoding:
+        return raw_bytes
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        pass  # Binary body; probe for an unlabelled DEFLATE stream below.
+    else:
+        if all(char.isprintable() or char in "\r\n\t" for char in text):
+            return raw_bytes
+
+    for window_bits in (-15, 15):
+        try:
+            body = zlib.decompress(raw_bytes, window_bits)
+            body.decode("utf-8")
+        except (zlib.error, UnicodeDecodeError):
+            continue
+        return body
+    return raw_bytes
+
+
+def _doh_resolve_ipv4(host: str) -> Optional[str]:
+    """当系统 DNS / 虚拟网卡 DNS 异常 (Errno 11001) 时，直接向 223.5.5.5 (DoH) 查询 A 记录"""
+    try:
+        ctx = ssl.create_default_context()
+        conn = http.client.HTTPSConnection("223.5.5.5", 443, context=ctx, timeout=5)
+        try:
+            conn.request("GET", f"/resolve?name={urllib.parse.quote(host)}&type=A")
+            resp = conn.getresponse()
+            if resp.status != 200:
+                return None
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            for ans in payload.get("Answer") or []:
+                if ans.get("type") == 1 and ans.get("data"):
+                    return str(ans["data"])
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    return None
+
+
+def _connect_with_dns_fallback(host: str, port: int, timeout: float = 20.0) -> socket.socket:
+    try:
+        return socket.create_connection((host, port), timeout=timeout)
+    except socket.gaierror:
+        ip = _doh_resolve_ipv4(host)
+        if not ip:
+            raise
+        return socket.create_connection((ip, port), timeout=timeout)
+
+
+class _SNIHTTPSConnection(http.client.HTTPSConnection):
+    """支持在系统 DNS 失效时直连解析 IP 并保留原域名的 TLS SNI"""
+
+    def connect(self) -> None:
+        sock = _connect_with_dns_fallback(self.host, self.port, self.timeout or 20.0)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _FallbackHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        self.sock = _connect_with_dns_fallback(self.host, self.port, self.timeout or 60.0)
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
@@ -39,7 +118,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def _is_fgo_api_host(host: str) -> bool:
         """判断是否为需要 TLS 解密提取 toplogin / userSvt 的 FGO 游戏逻辑服域名"""
         h = host.lower()
-        if "patch" in h or "log" in h or "sdk" in h or "akamai" in h:
+        if any(part in h for part in ("patch", "log", "sdk", "akamai", "webview", "view", "cdn", "masterdata")):
             return False
         return any(k in h for k in ["-bili-fate.bilibiligame.net", "-ios-fate.bilibiligame.net", "-uo-fate.bilibiligame.net", "bili-fate", "rgfate"])
 
@@ -55,7 +134,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 self.capturer._notify_https_host(host, port)
 
         # 若为 FGO 核心游戏逻辑服且本地 MITM 证书就绪，执行 TLS MITM 解密以拦截 _key=toplogin
-        if self.capturer and self._is_fgo_api_host(host) and self.capturer.ssl_context is not None:
+        if (
+            self.capturer
+            and self._is_fgo_api_host(host)
+            and self.capturer.ssl_context is not None
+            and host not in self.capturer._mitm_rejected_hosts
+        ):
             self._handle_mitm_https(host, port)
             return
 
@@ -70,9 +154,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         assert self.capturer is not None and self.capturer.ssl_context is not None
         try:
             tls_client = self.capturer.ssl_context.wrap_socket(self.connection, server_side=True)
-            tls_client.settimeout(20.0)
+            tls_client.settimeout(30.0)
         except Exception as e:
-            self.capturer._log(f"[HTTPS握手提示] {host}:{port} TLS 握手回退 ({e})")
+            self.capturer._mitm_rejected_hosts.add(host)
+            self.capturer._log(
+                f"[HTTPS握手提示] {host}:{port} TLS 握手回退 ({e}) — "
+                "设备未信任抓包根证书（常见于未 Root 真机无法写入系统证书），后续连接将透传以恢复正常登录；"
+                "真机请使用「同步设备 Chaldea 备份」或「导入 JSON/HAR」。"
+            )
             return
 
         client_rfile = tls_client.makefile("rb", -1)
@@ -80,9 +169,19 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         upstream_ctx = ssl._create_unverified_context()
 
         try:
+            req_count = 0
             while True:
-                req_line_bytes = client_rfile.readline(65536)
+                try:
+                    req_line_bytes = client_rfile.readline(65536)
+                except TimeoutError:
+                    if req_count > 0:
+                        break
+                    raise
                 if not req_line_bytes:
+                    if req_count == 0 and self.capturer:
+                        self.capturer._log(
+                            f"[HTTPS连接提示] {host}:{port} TLS 握手后客户端未发送 HTTP 请求即断开（可能未信任证书或存在证书校验）"
+                        )
                     break
                 req_line = req_line_bytes.decode("iso-8859-1", errors="ignore").strip()
                 if not req_line:
@@ -90,6 +189,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 parts = req_line.split(" ")
                 if len(parts) < 2:
                     break
+                req_count += 1
                 method, req_path = parts[0], parts[1]
 
                 # 读取请求头
@@ -132,9 +232,11 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
                 if self.capturer and ("toplogin" in req_path or "ac.php" in req_path):
                     self.capturer._log(f"🔍 [HTTPS解密成功] 捕获 FGO 接口请求: {method} https://{host}{req_path[:90]}")
+                elif self.capturer and req_count == 1:
+                    self.capturer._log(f"🔍 [HTTPS解密] {method} https://{host}{req_path[:90]}")
 
                 # 转发给真实的 Bilibili FGO 服务器
-                conn = http.client.HTTPSConnection(host, port, context=upstream_ctx, timeout=20)
+                conn = _SNIHTTPSConnection(host, port, context=upstream_ctx, timeout=30.0)
                 conn.request(method, req_path, body=req_body if req_body else None, headers=req_headers)
                 resp = conn.getresponse()
                 resp_body = resp.read()
@@ -152,12 +254,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 conn.close()
 
                 # 解压并送入账户/从者/概念礼装解析器
-                raw_bytes = resp_body
-                if resp.getheader("Content-Encoding", "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
-                    try:
-                        raw_bytes = gzip.decompress(raw_bytes)
-                    except Exception:
-                        pass
+                raw_bytes = _decompress_response_body(resp_body, resp.getheader("Content-Encoding", ""))
 
                 text = raw_bytes.decode("utf-8", errors="ignore")
                 full_url = f"https://{host}{req_path}"
@@ -166,9 +263,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     or "ac.php" in req_path
                     or len(text) > 400
                 ):
-                    self.capturer._inspect_captured_payload(full_url, text)
-        except Exception:
-            pass
+                    self.capturer._inspect_session(self.capture_session, full_url, text)
+        except Exception as e:
+            if self.capturer:
+                self.capturer._log(f"[HTTPS代理提示] {host}:{port} 会话中断: {e}")
         finally:
             try:
                 client_rfile.close()
@@ -180,8 +278,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def _handle_raw_tunnel(self, host: str, port: int) -> None:
         """高速 TCP 双向隧道透传"""
         try:
-            remote = socket.create_connection((host, port), timeout=10)
-        except Exception:
+            remote = _connect_with_dns_fallback(host, port, timeout=20)
+        except Exception as e:
+            if self.capturer:
+                self.capturer._log(f"[HTTPS隧道提示] {host}:{port} 连接失败: {e}")
             self.send_error(502, "Bad Gateway")
             return
 
@@ -191,17 +291,18 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         conns = [self.connection, remote]
         try:
             while conns:
-                rlist, _, xlist = select.select(conns, [], conns, 15.0)
+                rlist, _, xlist = select.select(conns, [], conns, 60.0)
                 if xlist or not rlist:
                     break
                 for r in rlist:
                     other = remote if r is self.connection else self.connection
-                    data = r.recv(16384)
+                    data = r.recv(65536)
                     if not data:
                         return
                     other.sendall(data)
-        except Exception:
-            pass
+        except Exception as e:
+            if self.capturer:
+                self.capturer._log(f"[HTTPS代理提示] {host}:{port} 会话中断: {e}")
         finally:
             try:
                 remote.close()
@@ -214,41 +315,59 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
         url = self.path
         if not url.startswith("http"):
-            host = self.headers.get("Host", "")
-            url = f"http://{host}{url}"
+            host_hdr = self.headers.get("Host", "")
+            url = f"http://{host_hdr}{url}"
+
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        port = parsed.port or 80
+        req_path = parsed.path or "/"
+        if parsed.query:
+            req_path = f"{req_path}?{parsed.query}"
 
         content_len = int(self.headers.get("Content-Length", 0))
         req_body = self.rfile.read(content_len) if content_len > 0 else None
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in ["proxy-connection", "connection", "keep-alive"]}
-        req = urllib.request.Request(url, data=req_body, headers=headers, method=method)
-
+        conn = None
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                resp_body = resp.read()
-                self.send_response(resp.status)
-                for k, v in resp.getheaders():
-                    if k.lower() not in ["transfer-encoding", "connection"]:
-                        self.send_header(k, v)
+            conn = _FallbackHTTPConnection(host, port, timeout=60)
+            conn.request(method, req_path, body=req_body, headers=headers)
+            resp = conn.getresponse()
+            resp_body = resp.read()
+            self.send_response(resp.status, resp.reason)
+            for k, v in resp.getheaders():
+                if k.lower() not in ["transfer-encoding", "connection", "content-length"]:
+                    self.send_header(k, v)
+            if resp.status not in (204, 304):
                 self.send_header("Content-Length", str(len(resp_body)))
-                self.end_headers()
+            self.end_headers()
+            if resp_body and method != "HEAD" and resp.status not in (204, 304):
                 self.wfile.write(resp_body)
 
-                raw_bytes = resp_body
-                if resp.headers.get("Content-Encoding", "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
-                    try:
-                        raw_bytes = gzip.decompress(raw_bytes)
-                    except Exception:
-                        pass
+            try:
+                raw_bytes = _decompress_response_body(resp_body, resp.getheader("Content-Encoding", ""))
+            except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+                if self.capturer:
+                    self.capturer._log(f"[HTTP抓包解析失败] {url[:100]} 响应体解压失败: {exc}")
+                return
 
-                text = raw_bytes.decode("utf-8", errors="ignore")
-                if self.capturer and any(k in url or k in text for k in ["toplogin", "ac.php", "userSvt", "userServant", "treasureDeviceLv1"]):
-                    self.capturer._inspect_captured_payload(url, text)
+            text = raw_bytes.decode("utf-8", errors="ignore")
+            if self.capturer and any(k in url or k in text for k in ["toplogin", "ac.php", "userSvt", "userServant", "treasureDeviceLv1"]):
+                self.capturer._inspect_session(self.capture_session, url, text)
         except Exception as e:
+            if self.capturer:
+                self.capturer._log(f"[HTTP代理提示] {url[:100]} 转发失败: {e}")
             try:
                 self.send_error(502, f"Proxy Error: {e}")
             except Exception:
                 pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def do_GET(self) -> None:
         self._handle_http("GET")
@@ -268,6 +387,8 @@ class FGOPacketCapturer:
         on_https_fallback: Optional[Callable[[str], None]] = None,
     ):
         self.port = port
+        self._capture_lock = threading.RLock()
+        self._session = 0
         self.log_cb = log_callback or (lambda msg: None)
         self.on_account_captured = on_account_captured
         self.on_https_fallback = on_https_fallback
@@ -279,9 +400,11 @@ class FGOPacketCapturer:
         self.captured_servants_count = 0
         self.captured_ces_count = 0
         self.last_capture_time: Optional[str] = None
+        self.last_capture_url: Optional[str] = None
         self._adb_path: Optional[str] = None
         self._device_serial: Optional[str] = None
         self._logged_hosts: set[str] = set()
+        self._mitm_rejected_hosts: set[str] = set()
         self.ssl_context: Optional[ssl.SSLContext] = self._init_ssl_context()
 
         # 注册进程退出钩子，确保无论如何退出都会还原模拟器的网络代理设置
@@ -307,8 +430,10 @@ class FGOPacketCapturer:
         """记录 HTTPS 游戏连接状态"""
         if host not in self._logged_hosts:
             self._logged_hosts.add(host)
-            if "patch" in host or "log" in host:
+            if not _ProxyHandler._is_fgo_api_host(host):
                 self._log(f"[抓包监听] 捕获到 FGO 资源/心跳通道: {host}:{port} (高速隧道透传)")
+            elif self.ssl_context is None:
+                self._log(f"⚠️ [抓包提示] 捕获到 FGO 主通信服: {host}:{port}，但未找到本地解密证书 data/certs/server.crt，已回退透传（无法解密登录包）")
             else:
                 self._log(
                     f"🔐 [HTTPS解密就绪] 捕获到 FGO 主通信服: {host}:{port}，正在执行 TLS MITM 解密监听 `_key=toplogin` 数据包..."
@@ -326,18 +451,29 @@ class FGOPacketCapturer:
         except Exception:
             return "127.0.0.1"
 
+    def _inspect_session(self, session, url, text):
+        with self._capture_lock:
+            if session == self._session:
+                self._inspect_captured_payload(url, text)
+
     def _inspect_captured_payload(self, url: str, text: str) -> None:
+        with self._capture_lock:
+            if self.is_listening:
+                self._inspect_response(url, text)
+
+    def _inspect_response(self, url: str, text: str) -> None:
         """检查抓包捕获的响应文本（支持明文 JSON 与 FGO 国服 Base64 编码响应）是否包含从者及概念礼装数据"""
         if not text or len(text) < 100:
             return
         if self.on_account_captured:
             try:
+                self.last_capture_url = url
                 res = self.on_account_captured(text)
                 if isinstance(res, tuple):
                     svt_count, ce_count = res
                 else:
                     svt_count, ce_count = int(res or 0), 0
-                if svt_count > 0 or ce_count > 0:
+                if svt_count > 0:
                     self.captured_servants_count = svt_count
                     self.captured_ces_count = ce_count
                     self.last_capture_time = time.strftime("%H:%M:%S")
@@ -346,7 +482,9 @@ class FGOPacketCapturer:
                         "智能配队已实时更新，正在自动关闭代理恢复模拟器直连..."
                     )
                     self.is_listening = False
-                    threading.Thread(target=self.stop, kwargs={"restore_proxy": True}, daemon=True).start()
+                    threading.Thread(target=self._stop_session, args=(self._session,), daemon=True).start()
+            except ValueError as e:
+                self._log(f"[账号抓包] 响应未入库：{e}")
             except Exception as e:
                 if "toplogin" in url:
                     self._log(f"[抓包解析提示] toplogin 响应解析异常: {e}")
@@ -361,40 +499,83 @@ class FGOPacketCapturer:
         flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
         ca_hash_file = get_resource_path("data/certs/61116fa4.0")
 
-        # 1. 尝试开启 adb root 并注入系统级 CA 根证书
+        # 1. 尝试通过 adb root 或设备 su (Magisk/KernelSU) 注入系统级 CA 根证书
+        self.ca_injected = False
         if ca_hash_file.exists():
             try:
-                subprocess.run([adb_path, "-s", serial, "root"], capture_output=True, text=True, timeout=6, creationflags=flags)
-                subprocess.run(
-                    [adb_path, "-s", serial, "push", str(ca_hash_file), "/data/local/tmp/61116fa4.0"],
-                    capture_output=True, text=True, timeout=6, creationflags=flags
-                )
-                inject_sh = (
-                    "mkdir -p /data/misc/user/0/cacerts-added && "
-                    "cp /data/local/tmp/61116fa4.0 /data/misc/user/0/cacerts-added/61116fa4.0 && "
-                    "chmod 644 /data/misc/user/0/cacerts-added/61116fa4.0; "
-                    "if [ ! -f /system/etc/security/cacerts/61116fa4.0 ]; then "
-                    "mkdir -p /data/local/tmp/cacerts-copy && "
-                    "cp /system/etc/security/cacerts/* /data/local/tmp/cacerts-copy/ 2>/dev/null; "
-                    "cp /data/local/tmp/61116fa4.0 /data/local/tmp/cacerts-copy/61116fa4.0 && "
-                    "chmod 644 /data/local/tmp/cacerts-copy/* && "
-                    "mount -t tmpfs tmpfs /system/etc/security/cacerts && "
-                    "cp /data/local/tmp/cacerts-copy/* /system/etc/security/cacerts/ && "
-                    "chmod 644 /system/etc/security/cacerts/*; "
-                    "fi; "
-                    "if [ -d /apex/com.android.conscrypt/cacerts ]; then "
-                    "mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts 2>/dev/null; "
-                    "for pid in $(pidof zygote zygote64 com.bilibili.fatego 2>/dev/null); do "
-                    "nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts 2>/dev/null; "
-                    "done; "
-                    "fi"
-                )
-                subprocess.run([adb_path, "-s", serial, "shell", inject_sh], capture_output=True, text=True, timeout=10, creationflags=flags)
-                self.ca_injected = True
+                root_res = subprocess.run([adb_path, "-s", serial, "root"], capture_output=True, text=True, timeout=6, creationflags=flags)
+                id_res = subprocess.run([adb_path, "-s", serial, "shell", "id"], capture_output=True, text=True, timeout=5, creationflags=flags)
+                root_mode = "adb_root" if "uid=0" in (id_res.stdout or "") else None
+                if root_mode is None:
+                    for su_cmd in (["su", "-c", "id"], ["su", "0", "id"]):
+                        su_res = subprocess.run(
+                            [adb_path, "-s", serial, "shell", *su_cmd],
+                            capture_output=True, text=True, timeout=6, creationflags=flags,
+                        )
+                        if "uid=0" in (su_res.stdout or ""):
+                            root_mode = "su_stdin"
+                            break
+
+                if root_mode is not None:
+                    subprocess.run(
+                        [adb_path, "-s", serial, "push", str(ca_hash_file), "/data/local/tmp/61116fa4.0"],
+                        capture_output=True, text=True, timeout=6, creationflags=flags,
+                    )
+                    inject_script = "\n".join([
+                        "mkdir -p /data/misc/user/0/cacerts-added",
+                        "cp /data/local/tmp/61116fa4.0 /data/misc/user/0/cacerts-added/61116fa4.0",
+                        "chmod 644 /data/misc/user/0/cacerts-added/61116fa4.0",
+                        "if [ ! -f /system/etc/security/cacerts/61116fa4.0 ]; then",
+                        "  rm -rf /data/local/tmp/cacerts-copy && mkdir -p /data/local/tmp/cacerts-copy",
+                        "  cp /system/etc/security/cacerts/* /data/local/tmp/cacerts-copy/ 2>/dev/null || true",
+                        "  if [ -d /apex/com.android.conscrypt/cacerts ]; then cp /apex/com.android.conscrypt/cacerts/* /data/local/tmp/cacerts-copy/ 2>/dev/null || true; fi",
+                        "  cp /data/local/tmp/61116fa4.0 /data/local/tmp/cacerts-copy/61116fa4.0",
+                        "  chmod 644 /data/local/tmp/cacerts-copy/*",
+                        "  mount -t tmpfs tmpfs /system/etc/security/cacerts",
+                        "  cp /data/local/tmp/cacerts-copy/* /system/etc/security/cacerts/",
+                        "  chown root:root /system/etc/security/cacerts/* 2>/dev/null || true",
+                        "  chmod 644 /system/etc/security/cacerts/*",
+                        "  chcon -R u:object_r:system_security_cacerts_file:s0 /system/etc/security/cacerts 2>/dev/null || true",
+                        "fi",
+                        "if [ -d /apex/com.android.conscrypt/cacerts ]; then",
+                        "  if [ ! -f /apex/com.android.conscrypt/cacerts/61116fa4.0 ]; then",
+                        "    mount -o bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts 2>/dev/null || mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts 2>/dev/null || true",
+                        "  fi",
+                        "  for pid in 1 $(pidof zygote zygote64 usap32 usap64 com.bilibili.fatego com.aniplex.fategrandorder 2>/dev/null); do",
+                        "    nsenter --mount=/proc/$pid/ns/mnt -- /system/bin/sh -c 'if [ ! -f /apex/com.android.conscrypt/cacerts/61116fa4.0 ]; then mount -o bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts 2>/dev/null || mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts 2>/dev/null; fi' 2>/dev/null || true",
+                        "  done",
+                        "fi",
+                        "if [ -f /apex/com.android.conscrypt/cacerts/61116fa4.0 ] || [ -f /system/etc/security/cacerts/61116fa4.0 ]; then echo INJECT_OK; fi",
+                        "exit 0",
+                        "",
+                    ])
+                    shell_cmd = [adb_path, "-s", serial, "shell"] if root_mode == "adb_root" else [adb_path, "-s", serial, "shell", "su"]
+                    inj_res = subprocess.run(shell_cmd, input=inject_script, capture_output=True, text=True, timeout=20, creationflags=flags)
+                    self.ca_injected = "INJECT_OK" in (inj_res.stdout or "")
+                    if not self.ca_injected:
+                        err = (inj_res.stdout or inj_res.stderr or "").strip()
+                        self._log(f"⚠️ [证书提示] Root 注入系统 CA 未确认成功: {err}")
+                else:
+                    chk = subprocess.run(
+                        [adb_path, "-s", serial, "shell", "test -f /system/etc/security/cacerts/61116fa4.0 -o -f /apex/com.android.conscrypt/cacerts/61116fa4.0 && echo OK"],
+                        capture_output=True, text=True, timeout=5, creationflags=flags
+                    )
+                    self.ca_injected = "OK" in (chk.stdout or "")
+                    if not self.ca_injected:
+                        msg = (root_res.stdout or root_res.stderr or "").strip()
+                        self._log(
+                            f"⚠️ [证书提示] 设备 {serial} 未获取 Root 权限（{msg or 'adb root 与 su 均不可用'}），无法自动注入系统级 CA 证书。"
+                            "请确认手机 Root 授权弹窗已允许 Shell/ADB 获取权限，或使用「同步设备 Chaldea 备份 / 导入 JSON·HAR」。"
+                        )
             except Exception as e:
                 self._log(f"[证书提示] 自动注入系统证书返回: {e}")
 
-        # 2. 建立 adb reverse 本地回环隧道并挂载 127.0.0.1:port 代理 (优先于局域网/虚拟网卡 IP)
+        # 2. 若未能信任抓包证书，不强行挂载会拦截 HTTPS 的全局代理，避免游戏登录与资源下载报网络错误
+        if ca_hash_file.exists() and not self.ca_injected:
+            self.proxy_auto_set = False
+            return f"127.0.0.1:{self.port}"
+
+        # 3. 建立 adb reverse 本地回环隧道并挂载 127.0.0.1:port 代理 (优先于局域网/虚拟网卡 IP)
         rev_res = subprocess.run(
             [adb_path, "-s", serial, "reverse", f"tcp:{self.port}", f"tcp:{self.port}"],
             capture_output=True, text=True, timeout=5, creationflags=flags
@@ -407,9 +588,14 @@ class FGOPacketCapturer:
         self.proxy_auto_set = True
         return proxy_target
 
-    def start(self, adb_path: Optional[str] = None, serial: Optional[str] = None, auto_set_proxy: bool = True) -> Dict[str, Any]:
+    def start(self, adb_path: Optional[str] = None, serial: Optional[str] = None, auto_set_proxy: bool = True, *, local_only=False) -> Dict[str, Any]:
+        with self._capture_lock:
+            return self._start(adb_path, serial, auto_set_proxy, local_only)
+
+    def _start(self, adb_path, serial, auto_set_proxy, local_only):
         """启动本地 HTTPS MITM 抓包代理服务器，并自动注入系统根证书与模拟器代理"""
         self._logged_hosts.clear()
+        self._mitm_rejected_hosts.clear()
         if self.is_listening:
             return {
                 "success": True,
@@ -419,28 +605,38 @@ class FGOPacketCapturer:
                 "message": f"HTTPS 解密抓包监听已在运行中 (端口 {self.port})"
             }
 
-        _ProxyHandler.capturer = self
+        if self.server:
+            return {"success": False, "listening": False, "message": "正在结束上一次抓包，请稍后再试"}
+        self._session += 1
+        handler = type("CaptureHandler", (_ProxyHandler,), {"capturer": self, "capture_session": self._session})
         try:
-            self.server = ThreadingHTTPServer(("0.0.0.0", self.port), _ProxyHandler)
+            self.server = ThreadingHTTPServer(("127.0.0.1" if local_only else "0.0.0.0", self.port), handler)
             t = threading.Thread(target=self.server.serve_forever, daemon=True)
             t.start()
             self.is_listening = True
             self.packet_count = 0
+            self.captured_servants_count = self.captured_ces_count = 0
+            self.last_capture_time = None
         except Exception as e:
             return {"success": False, "listening": False, "message": f"启动抓包代理端口 {self.port} 失败: {e}"}
 
-        proxy_target = f"{self.get_local_ip()}:{self.port}"
+        proxy_target = f"{'127.0.0.1' if local_only else self.get_local_ip()}:{self.port}"
         if auto_set_proxy and adb_path and serial:
             self._adb_path = adb_path
             self._device_serial = serial
             try:
                 proxy_target = self._inject_emulator_ca_and_proxy(adb_path, serial)
-                self._log(
-                    f"📡 [HTTPS 解密抓包已开启] 已向模拟器 {serial} 自动注入系统级 CA 根证书并建立 `{proxy_target}` 代理隧道！"
-                    "现在请在模拟器中【从 FGO 标题画面点击屏幕登录进入主界面】（若已在游戏内，请点个人空间->返回标题画面重新登录），即可 100% 截获 `toplogin` 全量从者与概念礼装！"
-                )
+                if self.proxy_auto_set:
+                    self._log(
+                        f"📡 [HTTPS 解密抓包已开启] 已向设备 {serial} 注入系统级 CA 根证书并建立 `{proxy_target}` 代理隧道！"
+                        "现在请在设备中【从 FGO 标题画面点击屏幕登录进入主界面】（若已在游戏内，请先彻底重启 FGO 或点个人空间->返回标题画面重新登录），即可截获 `toplogin` 全量从者与概念礼装！"
+                    )
+                else:
+                    self._log(
+                        f"⚠️ [抓包未挂载设备代理] 设备 {serial} 未能完成系统 CA 注入，已跳过设置全局代理以防影响游戏网络连接。"
+                    )
             except Exception as e:
-                self._log(f"[抓包提示] 自动配置模拟器代理异常 ({e})")
+                self._log(f"[抓包提示] 自动配置设备代理异常 ({e})")
         else:
             self._log(f"📡 [抓包已开启] 监听端口: {self.port}")
 
@@ -475,7 +671,16 @@ class FGOPacketCapturer:
             except Exception:
                 pass
 
+    def _stop_session(self, session):
+        with self._capture_lock:
+            if session == self._session and self.server:
+                self.stop()
+
     def stop(self, restore_proxy: bool = True) -> Dict[str, Any]:
+        with self._capture_lock:
+            return self._stop(restore_proxy)
+
+    def _stop(self, restore_proxy):
         """停止本地抓包代理服务器并还原模拟器网络设置"""
         if self.server:
             try:

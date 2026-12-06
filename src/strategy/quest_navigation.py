@@ -48,7 +48,7 @@ def navigate_daily_quest(engine, target, max_steps=45, *, inspect_only=False):
             time.sleep(.5)
             continue
         if screen == GameScreen.MAIN_MENU:
-            pos = ScreenDetector.find_text_coordinate(ocr, '迦勒底之门', region=(900, 150, 1920, 950))
+            pos = ScreenDetector.find_text_coordinate(ocr, '迦勒底之门', region=(820, 150, 1920, 950))
             if pos:
                 engine.ctrl.click(*pos, delay_after=1.0)
             else:
@@ -61,7 +61,7 @@ def navigate_daily_quest(engine, target, max_steps=45, *, inspect_only=False):
         if screen != GameScreen.CHALDEA_GATE:
             engine.log('[导航停止] 日常导航遇到非预期页面，保留现场。')
             return False
-        daily = ScreenDetector.find_text_coordinate(ocr, '每日任务', region=(1000, 180, 1920, 600))
+        daily = ScreenDetector.find_text_coordinate(ocr, '每日任务', region=(850, 180, 1920, 600))
         if daily:
             engine.ctrl.click(*daily, delay_after=1.0)
             continue

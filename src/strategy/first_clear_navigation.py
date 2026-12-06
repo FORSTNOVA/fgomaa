@@ -87,13 +87,15 @@ class FirstClearNavigator:
                 rows=[r for r in candidates if engine.is_target_map(short,canonical,r['war'])]
                 context=('map',canonical)
                 if rows and rows[0]['war_id'] not in exhausted:
+                    from src.strategy.first_clear_progress import refine_quest_titles
+                    ocr=refine_quest_titles(image,ocr,[r['name'] for r in rows])
                     # 已展开卡片（包括战后仍保留的卡片）优先核对，不需要重复点角标。
                     matches=[r for r in rows if any(normalize(t)==normalize(r['name']) for _,t,s in ocr if float(s)>=.55)
                              and engine._named_free_quest_card(ocr,r['name'],check_ap=False)]
                     if matches:
                         engine.log(f"[首通视觉选关] 已核对地图及关卡【{matches[0]['name']}】，读取阶段后模拟配队。")
                         return matches[0]
-                    close=ScreenDetector.find_text_coordinate(ocr,'关闭',region=(0,0,350,150))
+                    close=ScreenDetector.find_text_coordinate(ocr,'关闭',region=(0,0,420,160))
                     if close:
                         drawer=('drawer',canonical)
                         scans[drawer]=scans.get(drawer,0)+1
@@ -160,6 +162,6 @@ class FirstClearNavigator:
 
     def back(self,ocr):
         point=next((p for text in ('管理室','关闭','返回') if
-                    (p:=ScreenDetector.find_text_coordinate(ocr,text,region=(0,0,350,150))) is not None),None)
+                    (p:=ScreenDetector.find_text_coordinate(ocr,text,region=(0,0,420,160))) is not None),None)
         if point is None:raise RuntimeError('未识别返回入口，停止首通导航')
         self.engine.ctrl.click(*point,delay_after=1)

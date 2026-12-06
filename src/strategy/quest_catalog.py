@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from src.core.path_helper import get_root_dir, get_resource_path
+from src.core.path_helper import get_install_dir, get_resource_path
 
 EXPORT_URL = 'https://api.atlasacademy.io/export/CN/nice_war.json'
 INFO_URL = 'https://api.atlasacademy.io/info'
@@ -46,7 +46,7 @@ def fetch_json(url, headers):
         time.sleep(.5 * (attempt + 1))
 
 
-def normalize_export(wars):
+def normalize_export(wars, region='CN'):
     if not isinstance(wars, list) or not wars:
         raise ValueError('章节导出不是非空列表')
     entries = {}
@@ -64,7 +64,7 @@ def normalize_export(wars):
                         or any(type(p) is not int or p <= 0 for p in phases)):
                     raise ValueError('关卡ID、名称或阶段无效')
                 qid = quest['id']
-                key = f'atlas_cn_{qid}'
+                key = f'atlas_{region.lower()}_{qid}'
                 kind = 'daily' if war['id'] == 1002 else quest.get('type', 'unknown')
                 entry = {'id':qid, 'phase':max(phases, default=0), 'phases':phases,
                          'name':quest['name'], 'spot':spot.get('name',''),
@@ -77,7 +77,7 @@ def normalize_export(wars):
                          'opened_at':quest.get('openedAt',0), 'closed_at':quest.get('closedAt',0),
                          'flags':quest.get('flags',[]), 'release_conditions':quest.get('releaseConditions',[]),
                          'spot_free_quest_count':free_count,
-                         'source':EXPORT_URL}
+                         'source':EXPORT_URL.replace('/CN/', f'/{region}/')}
                 if key in entries and entries[key] != entry:
                     raise ValueError(f'关卡{qid}的重复记录不一致，未替换旧目录')
                 entries[key] = entry
@@ -87,8 +87,14 @@ def normalize_export(wars):
 
 
 class QuestCatalogSync:
-    def __init__(self, root=None, fetch=None, clock=None):
-        self.root = Path(root or get_root_dir()/'.app_profile/quest_catalog')
+    def __init__(self, root=None, fetch=None, clock=None, region='CN'):
+        if region not in ('CN', 'JP'):
+            raise ValueError('未知区服')
+        self.region = region
+        self.export_url = EXPORT_URL.replace('/CN/', f'/{region}/')
+        self.root = Path(root or get_install_dir()/'.app_profile/quest_catalog')
+        if root is None and region == 'JP':
+            self.root = self.root / 'JP'
         self.fetch = fetch or fetch_json
         self.clock = clock or time.time
         self.lock = threading.Lock()
@@ -107,7 +113,7 @@ class QuestCatalogSync:
         for candidate in (file, self.root/'previous.json'):
             try:
                 data = json.loads(candidate.read_text(encoding='utf-8'))
-                if data.get('schema') != 1 or not isinstance(data.get('entries'), dict) or not data['entries']:
+                if data.get('region', 'CN') != self.region or data.get('schema') != 1 or not isinstance(data.get('entries'), dict) or not data['entries']:
                     continue
                 self._snapshot, self._stamp = data, stamp
                 return data
@@ -120,7 +126,7 @@ class QuestCatalogSync:
         stats = data.get('stats', {})
         return {'running':self.running, 'message':self.message, 'error':self.error,
                 'last_checked':data.get('checked_at'), 'last_updated':data.get('synced_at'),
-                'revision':data.get('revision',''), 'source':EXPORT_URL,
+                'revision':data.get('revision',''), 'source':self.export_url,
                 'auto_refresh_hours':24, 'stats':stats, 'has_snapshot':bool(data)}
 
     def _publish(self, data):
@@ -147,7 +153,7 @@ class QuestCatalogSync:
                 return False
             self.running = True
             self.error = ''
-            self.message = '正在同步Atlas国服全量关卡目录'
+            self.message = f'正在同步 Atlas {self.region} 关卡目录'
         def worker():
             self._refresh(force, log)
         threading.Thread(target=worker, daemon=True).start()
@@ -165,17 +171,19 @@ class QuestCatalogSync:
         old = self.snapshot()
         try:
             status, _, info = self.fetch(INFO_URL, {})
-            if status != 200 or not isinstance(info, dict) or not isinstance(info.get('CN'), dict) or not info['CN'].get('hash'):
-                raise ValueError('无法核对Atlas国服数据版本')
+            if status != 200 or not isinstance(info, dict) or not isinstance(info.get(self.region), dict) or not info[self.region].get('hash'):
+                raise ValueError('无法核对Atlas数据版本')
             headers = {}
             if old and not force:
                 if old.get('etag'):
                     headers['If-None-Match'] = old['etag']
                 if old.get('last_modified'):
                     headers['If-Modified-Since'] = old['last_modified']
-            status, response_headers, wars = self.fetch(EXPORT_URL, headers)
+            status, response_headers, wars = self.fetch(self.export_url, headers)
             now = self.clock()
-            revision = str(info['CN']['hash']) + ':' + str(info.get('JP',{}).get('hash',''))
+            revision = str(info[self.region]['hash'])
+            if self.region == 'CN':
+                revision += ':' + str(info.get('JP', {}).get('hash', ''))
             if status == 304:
                 if not old:
                     raise ValueError('服务器返回未修改，但本地没有完整目录')
@@ -184,9 +192,9 @@ class QuestCatalogSync:
                     data['enemy_refresh_after'] = now
                 self.message = '关卡目录已是最新（服务器返回304）'
             elif status == 200:
-                entries = normalize_export(wars)
+                entries = normalize_export(wars, self.region)
                 digest = hashlib.sha256(json.dumps(entries, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                data = {'schema':1, 'region':'CN', 'source':EXPORT_URL, 'checked_at':now, 'synced_at':now,
+                data = {'schema':1, 'region':self.region, 'source':self.export_url, 'checked_at':now, 'synced_at':now,
                         'revision':revision, 'sha256':digest, 'entries':entries,
                         'etag':next((v for k,v in response_headers.items() if k.lower()=='etag'),''),
                         'last_modified':next((v for k,v in response_headers.items() if k.lower()=='last-modified'),''),
@@ -219,7 +227,14 @@ _default = None
 _default_lock = threading.Lock()
 
 
-def catalog_sync():
+@lru_cache(maxsize=1)
+def _jp_catalog_sync():
+    return QuestCatalogSync(region='JP')
+
+
+def catalog_sync(region='CN'):
+    if region == 'JP':
+        return _jp_catalog_sync()
     global _default
     with _default_lock:
         if _default is None:
@@ -238,8 +253,11 @@ def _bundled_event_bindings():
             for key, entry in entries.items() if supports_navigation(entry)}
 
 
-def quest_bindings():
+def quest_bindings(region='CN'):
     """内置别名保持不变；新增关卡使用稳定的atlas_cn_游戏ID键。"""
+    if region == 'JP':
+        snapshot = catalog_sync('JP').snapshot()
+        return snapshot.get('entries') or _jp_starter_catalog()
     base = json.loads(get_resource_path('data/laplace/quests.json').read_text(encoding='utf-8'))
     entries = catalog_sync().snapshot().get('entries', {})
     result = dict(entries)
@@ -257,11 +275,37 @@ def quest_bindings():
             merged.update({k:remote[k] for k in ('name','spot','war')})
             result.pop(remote_key, None)
         result[key] = merged
+    # 此自由关在 4000426 通关后开放，届时 40442 的 spotAdds 已将地图标签改名。
+    key = 'atlas_cn_93040412'
+    entry = result.get(key)
+    if (entry and entry.get('war_id') == 404 and entry.get('spot_id') == 40442
+            and entry.get('spot') == '？？？' and any(
+                c.get('type') == 'questClear' and c.get('targetId') == 4000426
+                for c in entry.get('release_conditions', []))):
+        result[key] = {**entry, 'spot':'千年城游乐园'}
     return result
 
 
+@lru_cache(maxsize=1)
+def _jp_starter_catalog():
+    # Bundled Fuyuki free quests are usable before the full export is downloaded.
+    entries = {}
+    folder = get_resource_path('data/laplace/public/JP/quest')
+    for file in sorted(folder.glob('930000*_3.json')):
+        quest = json.loads(file.read_text(encoding='utf-8'))
+        if quest['warId'] != 100 or quest['type'] != 'free':
+            continue
+        war = {'id': quest['warId'], 'longName': quest['warLongName'],
+               'spots': [{'id': quest['spotId'], 'name': quest['spotName'], 'quests': [quest]}]}
+        values = normalize_export([war], 'JP')
+        for value in values.values():
+            value['source'] = f"https://api.atlasacademy.io/nice/JP/quest/{quest['id']}/{quest['phase']}"
+        entries.update(values)
+    return entries
+
+
 def quest_binding(key):
-    entries = quest_bindings()
+    entries = quest_bindings('JP') if key.startswith('atlas_jp_') else quest_bindings()
     if key in entries:
         return entries[key]
     # 明确指定首次攻略阶段；不改变目录默认的周回阶段或队列通关要求。
@@ -276,6 +320,11 @@ def quest_binding(key):
     return {**entry, 'phase':phase}
 
 
+def wave_enemy_counts(quest):
+    # 换血条与变身资料属于原敌人，不额外占用出场位置。
+    return [sum(enemy['deck'] not in ('shift', 'transform') for enemy in stage['enemies']) for stage in quest['stages']]
+
+
 def quest_profile(key):
     entry = quest_binding(key)
     if entry is None:
@@ -283,17 +332,18 @@ def quest_profile(key):
     from collections import Counter
     from src.strategy.laplace import PublicData
     data = PublicData()
-    quest = data.get('CN','quest',entry['id'],entry['phase'])
-    if not quest.get('stages') or any(not s.get('enemies') for s in quest['stages']):
+    region = 'JP' if key.startswith('atlas_jp_') else 'CN'
+    quest = data.get(region,'quest',entry['id'],entry['phase'])
+    if region == 'CN' and (not quest.get('stages') or any(not s.get('enemies') for s in quest['stages'])):
         quest = data.get('JP','quest',entry['id'],entry['phase'])
     if not quest.get('stages') or any(not s.get('enemies') for s in quest['stages']):
         raise ValueError('目标关卡缺少完整敌方配置，无法配队')
-    counts = Counter(e['svt']['className'] for s in quest['stages'] for e in s['enemies'])
+    counts = Counter(e['svt']['className'] for s in quest['stages'] for e in s['enemies'] if e['deck'] != 'transform')
     return {'id':key, 'name':entry['name'], 'spot':entry['spot'], 'war':entry['war'],
             'quest_name':entry['spot']+' - '+entry['name'], 'enemy_classes':dict(counts),
             'enemy_class':next(iter(counts)).capitalize() if len(counts)==1 else 'Mixed',
             'enemy_class_cn':' / '.join(f'{name} {count}只' for name,count in counts.items()),
-            'waves':[len(s['enemies']) for s in quest['stages']]}
+            'waves':wave_enemy_counts(quest)}
 
 
 if __name__ == '__main__':

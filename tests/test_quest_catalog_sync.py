@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
-from src.strategy.quest_catalog import QuestCatalogSync, normalize_export, quest_bindings
+from src.strategy.quest_catalog import QuestCatalogSync, normalize_export, quest_bindings, wave_enemy_counts
 from src.workflows.quest_runner import quest_catalog, resolve_queue
 from src.strategy.quest_navigation import synced_daily_coordinate
 from src.strategy.laplace import PublicData, LaplaceError, recommendation_signature
@@ -25,6 +25,11 @@ def exports():
 
 
 class TestQuestCatalogSync(unittest.TestCase):
+    def test_single_boss_break_bars_share_one_enemy_but_reinforcements_count_separately(self):
+        stages = [{'enemies': [{'deck': deck} for deck in decks]}
+                  for decks in (('enemy', 'shift', 'shift'), ('enemy', 'enemy', 'enemy', 'enemy'))]
+        self.assertEqual(wave_enemy_counts({'stages': stages}), [1, 4])
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.now=1000

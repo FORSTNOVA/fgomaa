@@ -1,5 +1,7 @@
+import json
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from src.parser.chaldea_parser import ChaldeaParser, ServantProfile
@@ -18,6 +20,12 @@ def account():
         ce = parser._build_ce_from_item(cid, {"is_mlb": True, "lv": 100})
         parser.craft_essences[cid] = ce
     return parser
+
+
+def qp_quest():
+    path = Path(__file__).resolve().parents[1] / "data/laplace/public/JP/quest/94061640_1.json"
+    quest = json.loads(path.read_text(encoding="utf-8"))
+    return {"id": quest["id"], "phase": quest["phase"]}, quest, "JP"
 
 
 class TeamEquipmentSearchTests(unittest.TestCase):
@@ -87,7 +95,7 @@ class TeamEquipmentSearchTests(unittest.TestCase):
             return passed
 
         with patch.object(service, "status", return_value={"available": True}), \
-             patch.object(service, "_load_quest", return_value=({}, {}, "JP")), \
+             patch.object(service, "_load_quest", return_value=qp_quest()), \
              patch("src.strategy.low_hp_planner.rotation_candidates", return_value=[]), \
              patch.object(service, "_validate_one", side_effect=simulate):
             self.assertTrue(service.validate(rec, parser))
@@ -125,7 +133,7 @@ class TeamEquipmentSearchTests(unittest.TestCase):
             return True
 
         with patch.object(service, "status", return_value={"available": True}), \
-             patch.object(service, "_load_quest", return_value=({}, {}, "JP")), \
+             patch.object(service, "_load_quest", return_value=qp_quest()), \
              patch("src.strategy.low_hp_planner.rotation_candidates", return_value=[]), \
              patch.object(service, "_validate_one", side_effect=simulate):
             self.assertFalse(service.validate(rec, parser, event))
@@ -138,11 +146,12 @@ class TeamEquipmentSearchTests(unittest.TestCase):
         service = LaplaceService()
 
         def simulate(candidate, *_):
-            candidate.laplace = {"passed": True}
-            return True
+            passed = candidate is rec
+            candidate.laplace = {"passed": passed}
+            return passed
 
         with patch.object(service, "status", return_value={"available": True}), \
-             patch.object(service, "_load_quest", return_value=({}, {}, "JP")), \
+             patch.object(service, "_load_quest", return_value=qp_quest()), \
              patch("src.strategy.low_hp_planner.rotation_candidates", return_value=[]), \
              patch.object(service, "_validate_one", side_effect=simulate) as worker:
             self.assertTrue(service.validate(rec, parser))
@@ -159,7 +168,7 @@ class TeamEquipmentSearchTests(unittest.TestCase):
             return False
 
         with patch.object(service, "status", return_value={"available": True}), \
-             patch.object(service, "_load_quest", return_value=({}, {}, "JP")), \
+             patch.object(service, "_load_quest", return_value=qp_quest()), \
              patch("src.strategy.low_hp_planner.rotation_candidates", return_value=[]), \
              patch.object(service, "_validate_one", side_effect=simulate):
             self.assertFalse(service.validate(rec, parser))

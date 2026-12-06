@@ -9,6 +9,20 @@ from src.strategy.servant_picker import ServantPicker
 from tests import test_party_assembly_safety as party_tests
 
 
+class TestPartyLevelStrip(unittest.TestCase):
+    def test_oberon_with_black_grail_keeps_his_level_in_slot_four(self):
+        stage = Image.new('RGB', (1920, 1080))
+        with Image.open(Path(__file__).parent/'fixtures/oberon_fourth_party_level.png') as crop:
+            stage.paste(crop, (995, 748))
+        self.assertTrue(AutoPartyAssembler.verify_slot_level(stage, 4, 90, []))
+        self.assertFalse(AutoPartyAssembler.verify_slot_level(stage, 4, 80, []))
+
+    def test_local_read_preserves_all_three_digits_in_slot_three(self):
+        with Image.open(Path(__file__).parent/'fixtures/sieg80_party_ocr_rotation.png') as stage:
+            self.assertTrue(AutoPartyAssembler.verify_slot_level(stage, 3, 100, []))
+            self.assertFalse(AutoPartyAssembler.verify_slot_level(stage, 3, 10, []))
+
+
 class TestServantLevelGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

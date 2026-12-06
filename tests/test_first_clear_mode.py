@@ -9,6 +9,7 @@ from PIL import Image
 from src.strategy.screen_detector import ScreenDetector
 from src.strategy.first_clear_progress import read_card_progress,inspect_free_quest
 from src.strategy.quest_battle import QuestBattleExecutor
+from src.strategy.laplace import LaplaceService, free_battle_signature
 from src.strategy.ap_recovery import AppleLimitReached
 from src.workflows.first_clear_runner import (FirstClearOptions,FirstClearLedger,FirstClearRunner,
                                                FirstClearTarget,first_clear_catalog)
@@ -126,15 +127,15 @@ class TestFirstClearMode(unittest.TestCase):
                       {'ap_budget':0},{'max_quests':0},{'auto_refill':True}]:
             with self.subTest(value=value),self.assertRaises(ValueError):FirstClearOptions.model_validate(value)
 
-    def run_fake(self,observations,*,limit=1,budget=100,execute=None,cancel_event=None,on_progress=None,options=None):
-        devices=MagicMock(adb_path='adb');devices.get_connected_devices.return_value=[SimpleNamespace(serial='target')]
+    def run_fake(self,observations,*,limit=1,budget=100,execute=None,cancel_event=None,on_progress=None,options=None,log_callback=None):
+        devices=MagicMock(adb_path='adb');devices.select_device.return_value=SimpleNamespace(serial='target')
         engine=MagicMock(last_quest_clears=0,current_recommendation=None)
         plans=[]
         def battle(plan,**kwargs):
             plans.append(plan);engine.last_quest_clears=1;engine.last_quest_started=True
             return execute(engine,plan) if execute else True
         engine.run_quest.side_effect=battle
-        runner=FirstClearRunner(self.parser,devices,report_root=Path(self.tmp.name)/'runs',
+        runner=FirstClearRunner(self.parser,devices,log_callback=log_callback,report_root=Path(self.tmp.name)/'runs',
                                  progress_root=Path(self.tmp.name)/'progress')
         def candidates(parser,options,ledger):
             return [{**r,'supported':True} for r in [row(123),row(124)] if not (ledger.observation(r['game_id']) or {}).get('completed')]
@@ -147,6 +148,19 @@ class TestFirstClearMode(unittest.TestCase):
             navigation.return_value.select.side_effect=lambda rows:rows[0]
             result=runner.run(options or FirstClearOptions(max_quests=limit,ap_budget=budget),device_serial='target',cancel_event=cancel_event,on_progress=on_progress)
         return result,plans
+
+    def test_live_log_is_readable_at_each_console_callback(self):
+        messages = []
+
+        def observe(text):
+            log_path, = (Path(self.tmp.name) / 'runs').glob('*/run.log')
+            self.assertTrue(log_path.read_text(encoding='utf-8').endswith(text + '\n'))
+            messages.append(text)
+
+        result, _ = self.run_fake([observation(p) for p in (1, 2, 3, None)], log_callback=observe)
+        self.assertTrue(result.success, result.error)
+        self.assertGreater(len(messages), 1)
+        self.assertEqual(messages, result.logs)
 
     def test_apple_options_are_off_by_default_and_bounded_when_enabled(self):
         self.assertEqual((FirstClearOptions().refill_apple,FirstClearOptions().max_apples),('none',0))
@@ -230,6 +244,44 @@ class TestFirstClearMode(unittest.TestCase):
         self.assertTrue(result.success,result.error);self.assertEqual([p.phase for p in plans],[3])
         self.assertEqual((result.apples_used,result.apple_attempts),(1,1));prepare.assert_called_once()
         self.assertEqual(result.apple_refills[0]['status'],'verified')
+
+    def test_verified_winner_is_offered_only_to_next_phase_of_same_station(self):
+        winner = MagicMock()
+        winner.model_dump.return_value = {}
+        def execute(engine, plan):
+            if plan.phase == 1:
+                self.assertIsNone(engine.current_recommendation)
+                engine.current_recommendation = winner
+            else:
+                self.assertIs(engine.current_recommendation, winner)
+            return True
+        with patch.object(LaplaceService, 'reuse_free_phase', return_value=winner) as reuse:
+            result, plans = self.run_fake([observation(p) for p in (1,2,3,None)], execute=execute)
+        self.assertTrue(result.success,result.error)
+        self.assertEqual([c.args[1].phase for c in reuse.call_args_list],[2,3])
+
+    def test_phase_reuse_requires_same_enemy_data_and_verified_account(self):
+        from copy import deepcopy
+        from src.strategy.auto_team_builder import AutoTeamRecommendation
+        old = {'id':123,'type':'free','consume':21,'phase':1,'stages':[{'enemies':[{'hp':100,'drops':[1]}]}]}
+        new = deepcopy(old)
+        new.update(phase=2,drops=[2])
+        new['stages'][0]['enemies'][0]['drops'] = []
+        previous = AutoTeamRecommendation.model_construct(target_quest_id='q@phase=1', laplace={
+            'passed':True,'signature':'valid','enemy_region':'JP','quest_id':123,'phase':1,
+            'free_battle_signature':free_battle_signature(old)})
+        service=LaplaceService()
+        plan=SimpleNamespace(game_id=123,phase=2,quest_id='q@phase=2',kind='free')
+        with patch.object(service,'_load_quest',return_value=({'id':123,'phase':2},new,'JP')), \
+             patch('src.strategy.laplace.recommendation_signature',return_value='valid') as sign:
+            result=service.reuse_free_phase(previous,plan,None,None)
+            self.assertEqual((result.target_quest_id,result.laplace['phase']),('q@phase=2',2))
+            self.assertEqual(previous.laplace['phase'],1)
+            sign.return_value='account changed'
+            self.assertIsNone(service.reuse_free_phase(previous,plan,None,None))
+            sign.return_value='valid'
+            new['stages'][0]['enemies'][0]['hp'] += 1
+            self.assertIsNone(service.reuse_free_phase(previous,plan,None,None))
 
     def test_small_apples_are_selected_as_one_batch_and_counted_as_items(self):
         with patch('src.workflows.first_clear_runner.QuestBattleExecutor.prepare',return_value=True), \

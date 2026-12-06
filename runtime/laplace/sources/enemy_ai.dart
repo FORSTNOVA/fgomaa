@@ -14,10 +14,12 @@ class _Mind {
 
 class EnemyAI {
   final Map<String,dynamic> data;
+  final int? randomFieldSkill, fieldTargetIndex;
   final ReplayRandom choices,damage,chance;
   late BattleData battle;
   final Map<int,_Mind> minds={};
   final Map<String,_Mind> fields={};
+  final Map<String,_Mind> ownedMinds={};
   final Map<int,BattleServantData> players={};
   final Map<int,Map<int,BattleServantData>> waveEnemies={};
   final Map<int,int> values={};
@@ -26,7 +28,7 @@ class EnemyAI {
   final Set<String> _stack={},_firstScripts={};
   int _turn=-1,playerSkills=0,masterSkills=0,totalSkills=0,totalMaster=0,totalNPs=0;
   int _effects=0;String _timing='';String? outcome;
-  EnemyAI(this.data,int seed):choices=ReplayRandom(seed ^ 0x3c6ef372),damage=ReplayRandom(seed ^ 0xa54ff53a),chance=ReplayRandom(seed ^ 0x510e527f) {
+  EnemyAI(this.data,int seed,{this.randomFieldSkill,this.fieldTargetIndex}):choices=ReplayRandom(seed ^ 0x3c6ef372),damage=ReplayRandom(seed ^ 0xa54ff53a),chance=ReplayRandom(seed ^ 0x510e527f) {
     for(final item in (data['collections'] as Map).entries) {
       final kind=item.key.toString().split(':').first,c=_map(item.value);
       for(final raw in [...c['mainAis'] as List,...(c['relatedAis']??[]) as List]) {
@@ -57,12 +59,41 @@ class EnemyAI {
       }
       ..probability=((int rate)=>rate>=1000 || (rate>0 && chance.nextInt(1000)<rate))
       ..reaction=react
+      ..observeTriggeredSkill=observeKamaSkill
       ..battleValue=(add,ids,value){
         if(ids.isEmpty)fail('战斗变量没有ID');
         for(final id in ids)values[id]=(add?(values[id]??0):0)+value;
         log('battle_value',extra:{'ids':ids,'value':value,'add':add});
       };
     BattleEngineHooks.bind(b,hooks);
+  }
+  void bindReactions(BattleData b) {
+    battle=b;
+    BattleEngineHooks.bind(b,BattleEngineHooks()..reaction=react..observeTriggeredSkill=observeKamaSkill
+      ..observeTurnEndDamage=(actor,before,after,damage) {
+        if (b.niceQuest?.id==91701402 && actor.isEnemy) {
+          log('nightingale_dot',actor:actor,extra:{'slot':actor.fieldIndex+1,'npc':actor.niceEnemy!.npcId,
+            'before':before,'after':after,'damage':damage,'curse_params':[
+            for(final buff in actor.battleBuff.validBuffs) if(buff.buff.id==125) buff.param]});
+        }
+      });
+  }
+  AfterTriggeredSkill? observeKamaSkill(BattleServantData actor,int skill,String trigger,BattleServantData? opponent) {
+    if (battle.niceQuest?.id!=91603701 || !const {964724,964726,964728,964730,964744,964708}.contains(skill)) return null;
+    final actors = battle.nonnullAllActors;
+    final oldBuffs = {for(final s in actors)s:s.battleBuff.validBuffs.toSet()};
+    final cooldowns = actor.skillInfoList.map((s)=>s.chargeTurn).toList();
+    final stars = battle.criticalStars;
+    return () => log('kama_trigger',actor:actor,extra:{
+      'skill_id':skill,'trigger':trigger,'actor_slot':actor.startingPosition,'actor_id':actor.svtId,
+      'actor_npc':actor.niceEnemy?.npcId,'opponent_npc':opponent?.niceEnemy?.npcId,
+      'cd_before':cooldowns,'cd_after':actor.skillInfoList.map((s)=>s.chargeTurn).toList(),
+      'stars_before':stars,'stars_after':battle.criticalStars,'star_limit':BattleData.kValidTotalStarMax,
+      'actors':[for(final s in actors){
+        'side':s.isPlayer?'player':'enemy','slot':s.startingPosition,'hp':s.hp,
+        'buffs':[for(final b in s.battleBuff.validBuffs)if(!oldBuffs[s]!.contains(b))[b.buff.id,b.param,b.vals.Turn,b.count]],
+      }],
+    });
   }
   void sync() {
     for(final s in [...battle.nonnullPlayers,...battle.nonnullBackupPlayers])players[s.startingPosition]=s;
@@ -80,16 +111,20 @@ class EnemyAI {
   }
   bool traits(List<int> actual,List<int> expected)=>Individuality.checkSignedIndivPartialMatch(self:actual,signedTarget:expected);
   List<BattleServantData> side(BattleServantData? actor,bool allies,{bool all=false}) {
-    final player=actor?.isPlayer??false;
+    // Field skills have no servant activator. Chaldea executes them from the player side.
+    final player=actor?.isPlayer??true;
     return (allies==player) ? [...battle.nonnullPlayers,if(all)...battle.nonnullBackupPlayers]
       :[...battle.nonnullEnemies,if(all)...battle.nonnullBackupEnemies];
   }
   bool condition(Map<String,dynamic> row,BattleServantData? actor,_Mind m) {
     final name=row['cond']??'none',v=_ints(row['vals']);
     int val([int i=0]) {if(i>=v.length)fail('条件$name缺少参数',row);return v[i];}
-    final allies=side(actor,true),opponents=side(actor,false);
-    final turn=_timing=='field:turnStart'?battle.turnCount+1:battle.turnCount;
-    final totalTurn=_timing=='field:turnStart'?battle.totalTurnCount+1:battle.totalTurnCount;
+    final allies=side(actor,true);
+    // these field conditions look for a trait on the Master's frontline; their skills have player-side targets.
+    const playerFacingFields = {802030,802130,803385,803395,803405,803415,803915,803925,803935,803945,803955};
+    final opponents=actor==null && playerFacingFields.contains(m.base) ? battle.nonnullPlayers : side(actor,false);
+    final turn=battle.turnCount;
+    final totalTurn=battle.totalTurnCount;
     bool higher(num a)=>a>=val();
     bool lower(num a)=>a<=val();
     bool modulo(int number){final n=val();if(n<=0)fail('周期必须大于0',row);return number%n==(v.length>1?v[1]:0);}
@@ -102,7 +137,11 @@ class EnemyAI {
       case 'turnMultiple':result=modulo(turn);
       case 'turnHigher':result=higher(turn);
       case 'turnLower':result=lower(turn);
-      case 'fieldturn':case 'totalTurnEqual':result=totalTurn==val();
+      case 'fieldturn':result=(actor==null && m.base==802130 ? turn : totalTurn)==val();
+      case 'totalTurnEqual':result=totalTurn==val();
+      case 'charactorTurnHigher':
+        if(actor!=null || m.base!=802130)fail('未核实此行动者的在场回合计数',row);
+        result=higher(turn); // this field actor starts with the wave
       case 'fieldturnMultiple':result=modulo(totalTurn);
       case 'totalTurnHigher':result=higher(totalTurn);
       case 'totalTurnLower':result=lower(totalTurn);
@@ -137,7 +176,11 @@ class EnemyAI {
       case 'checkPtIndividuality':result=allies.any((s)=>traits(s.getTraits(),v));
       case 'checkOpponentIndividuality':result=opponents.any((s)=>traits(s.getTraits(),v));
       case 'checkPtAllIndividuality':result=allies.isNotEmpty&&allies.every((s)=>traits(s.getTraits(),v));
-      case 'checkOpponentAllIndividuality':result=opponents.isNotEmpty&&opponents.every((s)=>traits(s.getTraits(),v));
+      case 'checkOpponentAllIndividuality':
+        // NiceAiConditionInformation: opponentAll / individuality / exist / any.
+        final isKamaField = actor == null && const {803305,803315,803325}.contains(m.base);
+        final roster = isKamaField ? [...battle.nonnullPlayers,...battle.nonnullBackupPlayers] : side(actor,false,all:true);
+        result=roster.any((s)=>traits(s.getTraits(),v));
       case 'checkSelfBuffIndividuality':case 'checkSelfBuffActiveAndPassiveIndividuality':
         result=actor!=null&&traits(actor.getBuffTraits(),v);
       case 'checkSelfNotBuffIndividuality':result=actor!=null&&!traits(actor.getBuffTraits(),v);
@@ -250,7 +293,7 @@ class EnemyAI {
   }
   BattleServantData? target(Map<String,dynamic> act,BattleServantData? actor,List<BattleServantData> pool) {
     var candidates=pool.where((s)=>s.hp>0).toList();
-    final individuality=_ints(act['targetIndividuality']);
+    final individuality=const TraitListConverter().fromJson(act['targetIndividuality']??const []);
     if(individuality.isNotEmpty)candidates=candidates.where((s)=>traits(s.getTraits(),individuality)).toList();
     if(candidates.isEmpty)return null;
     final mode=act['target']??'random';
@@ -293,16 +336,68 @@ class EnemyAI {
     }
     if(const ['skill1','skill2','skill3','skillId','skillIdCheckbuff','gimmickSkill'].contains(type)) {
       final model=skill(act,actor);if(model==null||model.functions.isEmpty)fail('AI技能数据不完整',row);
-      final ally=target(act,actor,side(actor,true)),opponent=target(act,actor,side(actor,false));
+      final ally=target(act,actor,side(actor,true));
+      final opponents=side(actor,false).where((s)=>s.hp>0).toList();
+      final fieldChoice=actor==null && model.id==randomFieldSkill;
+      if(fieldChoice && (act['target']!='random' || const TraitListConverter().fromJson(act['targetIndividuality']??const []).isNotEmpty)) {
+        fail('待穷举的场地技能不再随机选择无特性限制的单个目标',row);
+      }
+      final opponent=fieldChoice && fieldTargetIndex!=null ? opponents[fieldTargetIndex!] : target(act,actor,opponents);
       final oldPlayer=battle.playerTargetIndex,oldEnemy=battle.enemyTargetIndex;
-      final isPlayer=actor?.isPlayer??false;
+      final isPlayer=actor?.isPlayer??true;
       if(ally!=null){if(isPlayer)battle.playerTargetIndex=ally.fieldIndex;else battle.enemyTargetIndex=ally.fieldIndex;}
       if(opponent!=null){if(isPlayer)battle.enemyTargetIndex=opponent.fieldIndex;else battle.playerTargetIndex=opponent.fieldIndex;}
       final level=(act['skillLv'] as int?)??(type.startsWith('skill')&&type.length==6&&actor!=null?actor.skillInfoList[int.parse(type.substring(5))-1].skillLv:1);
       final info=BattleSkillInfoData(model,type:actor==null?SkillInfoType.fieldAi:SkillInfoType.svtAi,skillLv:level);
       try {
+        final danzo = model.id == 961240 && battle.niceQuest?.id == 91601901;
+        int bloodBuffs(BattleServantData s) => s.battleBuff.validBuffs.where((b) =>
+            b.buff.id == 126 && b.param == 200 && b.vals.Turn == 3 && b.count < 0).length;
+        final before = <BattleServantData,int>{
+          if (danzo)
+            for (final s in [...battle.nonnullPlayers,...battle.nonnullBackupPlayers,
+                              ...battle.nonnullEnemies,...battle.nonnullBackupEnemies]) s:bloodBuffs(s),
+        };
+        final inheritance = battle.niceQuest?.id == 91603602 && const {
+          965276,965277,965278,965279,965281,965250,965260,965261,965262,
+        }.contains(model.id);
+        final kama = battle.niceQuest?.id == 91603701 && const {
+          964705,964706,964707,964731,964732,964733,
+        }.contains(model.id);
+        final shuten = battle.niceQuest?.id == 91602102 && const {964736,964737}.contains(model.id);
+        final participants = <BattleServantData>[
+          if (inheritance || kama || shuten) ...[...battle.nonnullPlayers,...battle.nonnullBackupPlayers,
+                              ...battle.nonnullEnemies,...battle.nonnullBackupEnemies],
+        ];
+        final previousBuffs = {for (final s in participants) s:s.battleBuff.validBuffs.toSet()};
+        final chargeBefore = actor?.npLineCount;
         final activated=await info.activate(battle,activator:actor,defaultToPlayer:isPlayer,preferredEnemy:opponent);
-        log('skill',actor:actor,row:row,extra:{'skill_id':model.id,'skill':model.name,'target':opponent?.lBattleName,'activated':activated});
+        if (inheritance || kama || shuten) {
+          log(inheritance?'inheritance_effect':kama?'kama_effect':'shuten_effect',actor:actor,row:row,extra:{
+            'skill_id':model.id,'source_npc':actor?.niceEnemy?.npcId,
+            'source_slot':actor?.startingPosition,'charge_before':chargeBefore,'charge_after':actor?.npLineCount,
+            'participants':[for (final s in participants) {
+              'side':s.isPlayer?'player':'enemy','slot':s.startingPosition,'svt_id':s.svtId,
+              if (inheritance) 'has_marker':s.getTraits().contains(6010),
+              'buffs':[for (final b in s.battleBuff.validBuffs) if (!previousBuffs[s]!.contains(b))
+                [b.buff.id,b.param,b.vals.Turn,b.count]],
+            }],
+          });
+        }
+        if (danzo) {
+          final front = battle.nonnullPlayers.where((s) => s.hp > 0).toSet();
+          for (final e in before.entries) {
+            final expected = e.key == actor || front.contains(e.key) ? 1 : 0;
+            if (bloodBuffs(e.key)-e.value != expected) fail('风魔之血的20%三回合攻击提升对象不符',row);
+          }
+          log('danzo_attack_up',actor:actor,row:row,extra:{
+            'npc_id':actor!.niceEnemy!.npcId,'enemy_slot':actor.fieldIndex+1,
+            'player_slots':front.map((s)=>s.startingPosition).toList(),
+          });
+        }
+        log('skill',actor:actor,row:row,extra:{'skill_id':model.id,'skill':model.name,'target':opponent?.lBattleName,'activated':activated,
+          if(fieldChoice) 'possible_targets':opponents.length,
+          if(fieldChoice && opponent!=null) 'target_index':opponents.indexOf(opponent)});
       } finally {battle.playerTargetIndex=oldPlayer;battle.enemyTargetIndex=oldEnemy;battle.updateTargetedIndex();}
       return null;
     }
@@ -368,18 +463,69 @@ class EnemyAI {
     }
     fail('反应AI跳转超过64层');
   }
+
+  Future<void> cleopatraField(_Mind mind,int timing) async {
+    final front=battle.nonnullPlayers;
+    final party=[...front,...battle.nonnullBackupPlayers];
+    final actors=[...party,...battle.nonnullEnemies,...battle.nonnullBackupEnemies];
+    final hasFront=front.any((s)=>s.svtId==600800);
+    final hasMarker=front.any((s)=>s.getBuffTraits().contains(2354));
+    final cleopatras=party.where((s)=>s.svtId==600800).toList();
+    int count(BattleServantData actor,int id)=>actor.battleBuff.validBuffs.where((b)=>
+      b.buff.id==id && b.param==500 && b.vals.Turn== -1 && b.count<0).length;
+    final before={for(final actor in actors)actor.uniqueId:[count(actor,1376),count(actor,1074)]};
+    await reactionGroup('field',mind,null,[],fieldTiming:timing);
+    final applied=<int>[];
+    for(final actor in actors) {
+      final previous=before[actor.uniqueId]!;
+      final expected=hasFront && !hasMarker && cleopatras.contains(actor)?1:0;
+      final starGain=count(actor,1376)-previous[0],criticalDamage=count(actor,1074)-previous[1];
+      if(starGain!=expected || criticalDamage!=expected) {
+        fail('艳后场地技能的掉星率/暴击威力、持续时间或作用对象与当前前排不符');
+      }
+      if(starGain==1)applied.add(actor.startingPosition);
+    }
+    log('cleopatra_field',extra:{'front_present':hasFront,'front_marked':hasMarker,
+      'cleopatra_slots':[for(final s in cleopatras)s.startingPosition],'applied_slots':applied});
+  }
   Future<void> react(String timing,BattleServantData? subject) async {
     if(outcome!=null)return;
     sync();final previous=_timing;_timing=timing;
     final key='$timing:${subject?.uniqueId??0}';if(!_stack.add(key)||_stack.length>32)fail('AI反应递归循环：$timing');
     try {
+      if (battle.niceQuest?.id==91603701 && timing=='player_end') {
+        log('kama_end_turn',extra:{'slots':[for(final s in battle.nonnullPlayers) if(s.svtId==603700)s.startingPosition]});
+      }
+      if (battle.niceQuest?.id==91603701 && timing=='dead' && subject?.isEnemy==true) {
+        log('kama_defeat',extra:{'npc':subject!.niceEnemy!.npcId,'slot':subject.startingPosition,
+          'killer_id':subject.lastHitBy?.svtId,'killer_slot':subject.lastHitBy?.startingPosition});
+      }
       if(timing=='player_skill'){playerSkills++;totalSkills++;}
       if(timing=='master_skill'){masterSkills++;totalMaster++;}
       if(timing=='player_np')totalNPs++;
       final fieldTiming={'field:waveStart':1,'field:turnStart':2,'player_start':3,'player_end':4,'enemy_start':5,'enemy_end':6,'field:beforeWaveStartAnimation':9,'dead':-6}[timing];
       if(fieldTiming!=null)for(final field in battle.curStage?.fieldAis??<FieldAi>[]) {
         final m=fields.putIfAbsent('${battle.waveCount}:${field.id}',()=>_Mind(field.id));
-        await reactionGroup('field',m,null,[],fieldTiming:fieldTiming);
+        if (battle.niceQuest?.id==91602102 && fieldTiming==2) {
+          const markers = {6010,6011,6012,6021};
+          log('shuten_field',extra:{'field_id':field.id,'marked_slots':[
+            for(final s in battle.nonnullPlayers) if(s.getTraits().any(markers.contains))s.startingPosition]});
+        }
+        if(field.id==802130 && fieldTiming==3) {
+          final actors=battle.nonnullAllActors;
+          final before={for(final s in actors)s:s.battleBuff.validBuffs.toSet()};
+          await reactionGroup('field',m,null,[],fieldTiming:fieldTiming);
+          log('nightingale_field',extra:{'wave_turn':battle.turnCount,'actors':[
+            for(final s in actors){'side':s.isPlayer?'player':'enemy','slot':s.fieldIndex+1,
+              'npc':s.niceEnemy?.npcId,'id':s.svtId,'hp':s.hp,'buffs':[
+                for(final b in s.battleBuff.validBuffs)if(!before[s]!.contains(b))
+                  [b.buff.id,b.param,b.vals.Turn,b.count]]}
+          ]});
+        } else if(field.id==802030 && (fieldTiming==2 || fieldTiming==3)) {
+          await cleopatraField(m,fieldTiming);
+        } else {
+          await reactionGroup('field',m,null,[],fieldTiming:fieldTiming);
+        }
       }
       final timings={
         'wave_start':[-8],'turn_start':[-12],'player_action_start':[-13],
@@ -389,8 +535,30 @@ class EnemyAI {
         'before_resurrection':[-15],'shift_before':[-1901,-19],'shift_after':[-17,-10],
         'before_wave':[-18],'np_target':[-11],
       }[timing];
+      if (timing=='shift_after' && battle.niceQuest?.id==91701402 && subject?.niceEnemy?.npcId==800692) {
+        log('nightingale_shift', actor:subject, extra:{'slot':subject!.fieldIndex+1,'npc':subject.niceEnemy!.npcId,
+          'hp':subject.hp,'maximum':subject.maxHp,'buffs':[
+          for(final b in subject.battleBuff.validBuffs) if(b.buff.id==125 || b.buff.id==148) [b.buff.id,b.param]]});
+      }
       if(timings==null)return;
       final specific=const ['wave_start','turn_start','player_action_start','shift_before','shift_after','before_dead','dead','before_resurrection','np_target'].contains(timing);
+      final assignments=battle.curStage?.aiAllocations;
+      if(assignments!=null) {
+        final own=specific ? [if(subject?.isPlayer==true)subject!] : battle.nonnullPlayers;
+        for(final actor in own) {
+          for(final assignment in assignments) {
+            final type=actor.playerSvtData!.supportType;
+            final eligible=type==SupportSvtType.npc ? AiAllocationApplySvtFlag.npc :
+                type.isSupport ? AiAllocationApplySvtFlag.friend : AiAllocationApplySvtFlag.own;
+            if(!assignment.applySvtType.contains(eligible))continue;
+            if(!actor.getTraits().contains(assignment.individuality) && actor.svtId!=assignment.individuality)continue;
+            for(final id in assignment.aiIds) {
+              final m=ownedMinds.putIfAbsent('${battle.waveCount}:${actor.uniqueId}:$id',()=>_Mind(id));
+              for(final n in timings)await reactionGroup('svt',m,actor,[n]);
+            }
+          }
+        }
+      }
       final actors=timing=='before_wave'?(waveEnemies[battle.waveCount]?.values.toList()??<BattleServantData>[]):
         specific ? (subject?.isEnemy==true?[subject!]:<BattleServantData>[]) : [...battle.nonnullEnemies];
       for(final actor in actors) {

@@ -45,6 +45,8 @@ def show_menu():
   [4] 运行日常自动化全流程 (签到 + 免费十连 + 刷本3次 + 领绿方块)
   [5] 运行周常自动化全流程 (智能路线计算 + 自动导航打本 + 领石头)
   [6] 查看当前配置的 3T 战斗队伍预设 (红卡摩根/狂娜/蓝卡C呆)
+  [7] 日服实机：继续强化、幕间或读取御主任务进度
+  [8] 日服账号：导入 Chaldea 用户备份或已保存的日服登录响应
   [0] 退出程序
 """)
 
@@ -60,11 +62,11 @@ def main():
 
     while True:
         show_menu()
-        choice = input("请选择功能编号 [0-6]: ").strip()
+        choice = input("请选择功能编号 [0-8]: ").strip()
 
         if choice == "1":
             print("\n正在快速扫描在线设备与端口...")
-            devs = device_mgr.get_connected_devices(auto_connect=True)
+            devs = device_mgr.get_available_devices()
             if not devs:
                 print("× 未检测到任何在线设备，请先启动模拟器（如 MuMu 12）！")
             else:
@@ -139,6 +141,43 @@ def main():
                 for turn in [1, 2, 3]:
                     steps = plan_mgr.format_turn_instructions(team, turn)
                     print(f"    - 回合 {turn}: {steps[0] if steps else '普通攻击'}")
+
+        elif choice == "7":
+            from src.core.controller import FGOController
+            from src.workflows.jp_combat import JapaneseCombat
+
+            serial = input("MuMu 设备序列号：").strip()
+            mode = input("当前打开的页面 [1 强化 / 2 幕间 / 3 御主任务]：").strip()
+            try:
+                device = device_mgr.select_device(serial, require_explicit=True)
+                combat = JapaneseCombat(FGOController(device.serial, adb_path=device_mgr.adb_path))
+                if mode == "3":
+                    tab, done, total = combat.mission_progress(combat.frame())
+                    print(f"{'日常' if tab == 'daily' else '周常'} {done}/{total}")
+                elif mode in ("1", "2"):
+                    combat.play(rank_up=mode == "1", interlude=mode == "2")
+                else:
+                    print("请选择 1、2 或 3。")
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"日服任务停止：{exc}")
+
+        elif choice == "8":
+            import subprocess
+            from src.server.web_server import GlobalState
+            from src.workflows.jp_chaldea_import import import_backup, import_from_device
+
+            filename = input("电脑上的日服响应或备份路径（回车从 Android 设备读取）：").strip().strip('"')
+            try:
+                jp = GlobalState("JP")
+                if filename:
+                    profile = import_backup(filename, jp)
+                else:
+                    serial = input("模拟器或手机的 ADB 序列号：").strip()
+                    remote = input("设备上已导出的文件路径（回车查找默认备份）：").strip()
+                    profile = import_from_device(device_mgr.adb_path, serial, jp, remote)
+                print(profile.summary())
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                print(f"日服备份导入失败：{exc}")
 
         elif choice == "0":
             print("\n感谢使用 FGO MAA 自动化助手，再见！")

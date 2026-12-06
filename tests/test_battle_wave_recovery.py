@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from PIL import Image
 
 from src.strategy.screen_detector import ScreenDetector, GameScreen
@@ -8,6 +9,57 @@ from src.strategy.anchor_verifier import AnchorVerifier
 
 
 class TestBattleWaveRecovery(unittest.TestCase):
+    def test_empress_single_wave_requires_two_live_ready_frames_and_all_three_glyphs(self):
+        from src.strategy.smart_engine import SmartEngine
+        from src.strategy.screen_detector import _wave_masks
+        fixtures = Path(__file__).parent/'fixtures'
+        with Image.open(fixtures/'combat_ready_traum.jpg') as ready:
+            frame = ready.convert('RGB')
+        with Image.open(fixtures/'empress_plus_final_wave_11.png') as independent:
+            frame.paste(independent,(1310,12))
+        self.assertEqual(ScreenDetector.read_battle_counter(frame),(1,1))
+        wide = Image.new('RGB',(2400,1080))
+        wide.paste(frame,(240,0))
+        wrong = frame.copy()
+        wrong.paste(Image.fromarray(_wave_masks()[1,2].astype('uint8')*255),(1323,23))
+        no_slash = frame.copy()
+        no_slash.paste('black',(1352,23,1367,54))
+        self.assertIsNone(ScreenDetector.read_battle_counter(no_slash))
+        loading = Image.new('RGB',(1920,1080))
+        turn = SimpleNamespace(master_skills=[],skills=[])
+        for images, result in [([loading,frame,wide],True),([frame,wrong],False),
+                               ([frame,loading,wide,loading],False)]:
+            engine = Mock(current_recommendation=SimpleNamespace(laplace={'passed':True,'waves':[1]}))
+            engine.is_cancelled.return_value = False
+            engine.ctrl.screencap.side_effect = images
+            with self.subTest(result=result), patch('src.strategy.smart_engine.time.sleep'):
+                self.assertEqual(SmartEngine._execute_turn_actions(engine,turn,1),result)
+            self.assertEqual(engine.ctrl.screencap.call_count,len(images))
+
+    def test_night_final_wave_counter_with_slash_shadow(self):
+        frame = Image.new('RGB', (1920,1080))
+        frame.paste(Image.open(Path(__file__).parent/'fixtures/rank_night_wave_22.png'),(1305,5))
+        self.assertEqual(ScreenDetector.read_battle_counter(frame), (2,2))
+
+    def test_japanese_night_counter_reads_both_final_wave_layouts(self):
+        for name, count in [('jp_emiya_wave_two.png', 2), ('jp_emiya_wave_three.png', 3)]:
+            with self.subTest(count=count):
+                frame = Image.new('RGB', (1920, 1080))
+                with Image.open(Path(__file__).parent / 'fixtures' / name) as hud:
+                    frame.paste(hud, (1310, 12))
+                self.assertEqual(ScreenDetector.read_battle_counter(frame), (count, count))
+
+    def test_visual_counter_requires_both_digits_and_the_actual_slash(self):
+        from src.strategy.screen_detector import _wave_masks
+        frame = Image.new('RGB',(1920,1080))
+        glyphs = _wave_masks()[1,2]
+        frame.paste(Image.fromarray(glyphs.astype('uint8')*255).convert('RGB'), (1323,23))
+        with patch.object(ScreenDetector,'get_ocr') as mock:
+            mock.return_value.text_recognizer.return_value = ([],None)
+            self.assertEqual(ScreenDetector.read_battle_counter(frame),(1,2))
+            frame.paste((0,0,0),(1352,23,1367,54))
+            self.assertIsNone(ScreenDetector.read_battle_counter(frame))
+
     def test_live_hud_recovers_second_wave_when_fullscreen_ocr_misses_it(self):
         image = Image.new('RGB',(1920,1080),(100,100,100))
         image.paste(Image.open(Path(__file__).parent/'fixtures/battle_wave_two.png'),(1150,0))

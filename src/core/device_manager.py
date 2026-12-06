@@ -5,12 +5,17 @@ Device Manager - 智能设备探测与连接管理模块
 
 from __future__ import annotations
 import os
+import json
+from tempfile import NamedTemporaryFile
 import shutil
 import subprocess
 import re
+import threading
+import time
 from pathlib import Path
 from typing import List, Optional, Dict, Tuple
 from pydantic import BaseModel
+from src.core.atomic_io import replace_file
 
 
 class DeviceInfo(BaseModel):
@@ -20,6 +25,10 @@ class DeviceInfo(BaseModel):
     product: str = "Unknown"
     resolution: str = "Unknown"
     is_emulator: bool = False
+
+
+def is_emulator_serial(serial: str) -> bool:
+    return serial.startswith(("127.0.0.1:", "emulator-"))
 
 
 class DeviceManager:
@@ -44,8 +53,95 @@ class DeviceManager:
         r"C:\Program Files\Nox\bin",
     ]
 
-    def __init__(self, custom_adb_path: Optional[str] = None):
+    def __init__(self, custom_adb_path: Optional[str] = None, *, selection_path: Optional[Path] = None):
         self.adb_path = self.find_adb(custom_adb_path)
+        self.selected_serial = ''
+        self._selection_path = selection_path
+        self._selection_invalid = False
+        if selection_path is not None:
+            try:
+                saved = json.loads(selection_path.read_text(encoding='utf-8'))['selected_serial']
+                if not isinstance(saved, str) or not saved.strip():
+                    raise ValueError('empty serial')
+                self.selected_serial = saved
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError):
+                self._selection_invalid = True
+        self._connection_lock = threading.RLock()
+        self._health = {}
+        self._last_scan = float('-inf')
+
+    def _responsive(self, serial, *, fresh=False):
+        key = (self.adb_path, serial)
+        cached = self._health.get(key)
+        if not fresh and cached and time.monotonic() - cached[0] < (3 if cached[1] else 30):
+            return cached[1]
+        code, output = self.run_adb(['-s', serial, 'shell', 'echo', 'FGOMAA_CONNECTED'], timeout=2)
+        healthy = code == 0 and output.strip() == 'FGOMAA_CONNECTED'
+        self._health[key] = (time.monotonic(), healthy)
+        return healthy
+
+    def get_available_devices(self, *, auto_connect=True):
+        """所有入口共用：ADB 列表在线且 shell 可响应才可用于任务。"""
+        with self._connection_lock:
+            def available():
+                return [d for d in self.get_connected_devices(auto_connect=False, include_resolution=False)
+                        if d.state == 'device' and self._responsive(d.serial)]
+            devices = available()
+            if auto_connect and not any(d.is_emulator for d in devices) and time.monotonic() - self._last_scan >= 10:
+                self._last_scan = time.monotonic()
+                self.scan_and_connect_emulators()
+                self._health.clear()
+                devices = available()
+            devices.sort(key=lambda d: d.serial != self.selected_serial)
+            return devices
+
+    def _accept_explicit_device(self, device, explicit):
+        path = self._selection_path
+        if path is not None and explicit:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as tmp:
+                temporary = Path(tmp.name)
+            try:
+                temporary.write_text(json.dumps({'selected_serial': device.serial}), encoding='utf-8')
+                replace_file(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        self._selection_invalid = False
+        self.selected_serial = device.serial
+        return device
+
+    def select_device(self, serial='', *, require_explicit=False):
+        """保留明确选择；只重连同一地址，绝不改投另一台设备。"""
+        with self._connection_lock:
+            requested = serial or self.selected_serial
+            if self._selection_invalid and not serial:
+                raise ValueError('保存的设备选择无法读取，请在设置中重新选择目标设备')
+            if require_explicit and not serial:
+                raise ValueError('请选择一个明确的在线设备')
+            if requested:
+                if self._responsive(requested, fresh=True):
+                    device = next((d for d in self.get_connected_devices(auto_connect=False, include_resolution=False)
+                                   if d.serial == requested and d.state == 'device'), None)
+                    if device:
+                        return self._accept_explicit_device(device, bool(serial))
+                # adb connect 仅适用于 TCP 设备；USB/模拟器序列号不传给 connect。
+                if re.fullmatch(r'(?:localhost|127\.0\.0\.1|\d{1,3}(?:\.\d{1,3}){3}):\d+', requested):
+                    self.run_adb(['connect', requested], timeout=2)
+                    if self._responsive(requested, fresh=True):
+                        device = next((d for d in self.get_connected_devices(auto_connect=False, include_resolution=False)
+                                       if d.serial == requested and d.state == 'device'), None)
+                        if device:
+                            return self._accept_explicit_device(device, bool(serial))
+                raise RuntimeError(f'所选设备 {requested} 未连接或无响应，请刷新设备列表并重新选择；未切换到其他设备')
+            devices = self.get_available_devices()
+            if not devices:
+                raise RuntimeError('未检测到可响应的在线设备，请启动模拟器并刷新连接')
+            if len(devices) > 1:
+                raise ValueError('检测到多个可用设备，请先明确选择目标设备')
+            self.selected_serial = devices[0].serial
+            return devices[0]
 
     def find_adb(self, preferred_path: Optional[str] = None) -> str:
         """寻找可用的 adb.exe 路径"""
@@ -135,7 +231,7 @@ class DeviceManager:
 
                 model = model_match.group(1) if model_match else "Unknown"
                 product = product_match.group(1) if product_match else "Unknown"
-                is_emulator = "127.0.0.1" in serial or "emulator" in serial
+                is_emulator = is_emulator_serial(serial)
 
                 # 获取分辨率 (仅对在线 device 查询)
                 resolution = "Unknown"

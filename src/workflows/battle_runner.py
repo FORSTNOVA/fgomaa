@@ -45,12 +45,51 @@ class BattleReport(QuestRunReport):
     apple_refills: list[dict] = Field(default_factory=list)
 
 
+JP_GRAND_DUEL_WARS = frozenset({8396, 8398, 8399, 8401, 8402, 8403, 8404, 8405, 8406, 8407, 8413})
+
+
+def is_jp_grand_duel(entry):
+    return entry.get('kind') == 'event' and entry.get('war_id') in JP_GRAND_DUEL_WARS
+
+
 def simulation_catalog(parser):
     """模拟无需实机导航和通关记录；执行仍保留原目录的全部限制。"""
+    if getattr(parser, 'region', 'CN') == 'JP':
+        rows = []
+        for key, entry in quest_bindings('JP').items():
+            repeatable = (entry['kind'] in ('free', 'daily') and entry.get('consume_type') == 'ap'
+                          and entry.get('after_clear') == 'repeatLast')
+            grand_duel = is_jp_grand_duel(entry) and entry.get('consume_type') in ('ap', 'apAndItem')
+            if entry.get('event_id') == 80639:
+                for phase in entry["phases"]:
+                    rows.append({**entry, "quest_id":f"{key}@phase={phase}", "game_id":entry["id"], "phase":phase,
+                                 "supported":False, "navigation_supported":False, "reason":"日服活动模拟",
+                                 "simulation_supported":bool(parser.servants),
+                                 "simulation_reason":"" if parser.servants else "请先导入日服账号"})
+            phase = entry.get('phase')
+            if type(phase) is not int or phase < 1 or not (repeatable or grand_duel):
+                continue
+            rows.append({'quest_id': key, 'game_id': entry['id'], 'phase': entry['phase'],
+                         'war': entry['war'], 'war_id': entry['war_id'], 'spot': entry['spot'],
+                         'name': entry['name'], 'kind': entry['kind'], 'ap_per_run': entry.get('ap'),
+                         'recommend_lv': entry.get('recommend_lv', ''), 'source': entry['source'],
+                         'supported': False, 'navigation_supported': False, 'reason': '日服当前支持模拟',
+                         'simulation_supported': bool(parser.servants),
+                         'simulation_reason': '' if parser.servants else '请先导入日服账号'})
+        return rows
     entries = quest_bindings()
     rows = []
+    from src.strategy import rank_up
+    counts = rank_up.title_counts(entries.values())
     for row in quest_catalog(parser):
         entry = entries[row['quest_id']]
+        if rank_up.is_rank(entry) and parser and parser.servants:
+            reason = rank_up.unavailable(entry, parser, counts)
+            for phase in entry['phases']:
+                rows.append({**row, 'quest_id':f"{row['quest_id']}@phase={phase}", 'phase':phase,
+                             'simulation_supported':True, 'simulation_reason':'', 'supported':not reason,
+                             'reason':reason, 'navigation_supported':True})
+            continue
         reason = ''
         if not parser or not parser.servants:
             reason = '请先导入账号数据'
@@ -76,6 +115,8 @@ def resolve_battle_request(request, parser):
     if request.auto_battle:
         if not request.device_serial:
             raise ValueError('自动跳转战斗需要明确选择在线设备')
+        if row.get('war_id') == 1001 and request.options.max_quests != 1:
+            raise ValueError('强化关卡按阶段出击，请将最多完成数量设为 1；整关请使用自动首通')
         if not row['supported']:
             raise ValueError('此关卡仅可模拟：' + row['reason'])
     target = BattleTarget(**{key:value for key,value in row.items() if key in QuestTarget.model_fields}, runs=1)
@@ -91,7 +132,10 @@ class BattleRunner:
         self.parser = parser
         self.device_mgr = device_manager or DeviceManager()
         self.log_callback = log_callback or (lambda text:None)
-        self.report_root = Path(report_root or get_root_dir()/'.app_profile/quest_runs')
+        profile = get_root_dir() / '.app_profile'
+        if getattr(parser, 'region', 'CN') == 'JP':
+            profile = profile / 'JP'
+        self.report_root = Path(report_root or profile / 'quest_runs')
 
     def run(self, request, *, cancel_event=None, on_progress=None):
         request, target = resolve_battle_request(request, self.parser)
@@ -230,9 +274,7 @@ class BattleRunner:
             nominal_ap = engine.current_recommendation.laplace.get('quest_ap')
             if type(nominal_ap) is not int or nominal_ap < 0:
                 raise RuntimeError('模拟缺少明确的关卡 AP 数据')
-            devices = self.device_mgr.get_connected_devices(auto_connect=True)
-            if len([d for d in devices if d.serial == request.device_serial]) != 1:
-                raise ValueError('所选设备不在线或不唯一')
+            self.device_mgr.select_device(request.device_serial, require_explicit=True)
             ctrl = FGOController(device_serial=request.device_serial, adb_path=self.device_mgr.adb_path,
                                  cancel_event=cancel_event, log_callback=log)
             engine.ctrl = ctrl

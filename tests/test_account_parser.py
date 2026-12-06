@@ -156,12 +156,56 @@ class TestCompleteAccountParser(unittest.TestCase):
     def test_server_saves_the_complete_normalized_account(self):
         from src.server.web_server import GlobalState
         self.parser.parse_data(packet())
-        dummy = type("State", (), {"chaldea_parser": self.parser})()
+        dummy = type("State", (), {"_account_revision": None})()
         with tempfile.TemporaryDirectory() as folder, patch("src.server.web_server.get_root_dir", return_value=Path(folder)):
-            GlobalState.save_current_servants(dummy)
+            GlobalState.save_current_servants(dummy, self.parser)
             loaded = ChaldeaParser()
             loaded.parse_file(Path(folder) / "data/user_account.json")
         self.assertEqual(loaded.export_data(), self.parser.export_data())
+
+    def test_capture_ignores_heartbeat_and_partial_and_rejects_stale_writer(self):
+        from src.server.web_server import GlobalState
+        with tempfile.TemporaryDirectory() as folder, patch("src.server.web_server.get_root_dir", return_value=Path(folder)):
+            active, stale = GlobalState(), GlobalState()
+            snap = packet()
+            snap["cache"]["serverTime"] = 123
+            self.assertGreater(active.handle_captured_account(snap)[0], 0)
+            path = Path(folder)/"data/user_account.json"
+            saved = path.read_bytes()
+            for payload in ({"sdk": True}, {"cache":{"updated":{"userSvt":[{"svtId":704000}]}}}):
+                self.assertEqual(active.handle_captured_account(payload), (0, 0))
+            self.assertIsNone(active.import_account({"sdk": True}))
+            snap["cache"]["serverTime"] = 122
+            with self.assertRaisesRegex(ValueError, "时间"):
+                GlobalState().handle_captured_account(snap)
+            with self.assertRaisesRegex(ValueError, "其他窗口"):
+                stale.handle_captured_account(snap)
+            self.assertEqual(path.read_bytes(), saved)
+            snap["cache"]["serverTime"] = 124
+            active.handle_captured_account(snap)
+            self.assertEqual(next((Path(folder)/".app_profile/account_backups").glob("*.json")).read_bytes(), saved)
+
+    def test_har_prefers_latest_full_roster_over_old_and_delta_responses(self):
+        new, old = packet(), packet()
+        new["cache"]["serverTime"], old["cache"]["serverTime"] = 200, 100
+        responses = [new, old, {"cache":{"serverTime":300,"updated":{"userSvt":[{"svtId":704000}]}}}]
+        self.parser.parse_data({"log":{"entries":[{"response":{"content":{"text":json.dumps(p)}}} for p in responses]}})
+        self.assertEqual(self.parser.snapshot_time, 200)
+
+    def test_distribution_sync_leaves_both_runtime_account_files_alone(self):
+        import sync_dist
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            dest = base / "dist/FGO-MAA"
+            for directory, value in [(base, "source"), (dest, "live"), (dest/"_internal", "internal")]:
+                (directory/"data").mkdir(parents=True)
+                (directory/"data/user_account.json").write_text(value)
+            (base/"data/catalog.json").write_text("public")
+            with patch.object(sync_dist, "root_dir", base), patch.object(sync_dist, "dist_app_dir", dest):
+                sync_dist.sync(verbose=False)
+            for directory, value in [(dest, "live"), (dest/"_internal", "internal")]:
+                self.assertEqual((directory/"data/user_account.json").read_text(), value)
+                self.assertEqual((directory/"data/catalog.json").read_text(), "public")
 
 
 def version_fixture():

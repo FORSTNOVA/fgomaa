@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from PIL import Image
+
 from src.strategy.ap_recovery import current_ap
 from src.strategy.first_clear_progress import inspect_free_quest
 from src.strategy.quest_catalog import quest_binding
@@ -40,11 +42,14 @@ def inspect_battle_quest(engine, target):
     for _ in range(2):
         if engine.is_cancelled():
             raise RuntimeError('任务已取消')
-        image = engine.ctrl.screencap(force_fresh=True)
+        image = engine.ctrl.screencap(force_fresh=True, require_capture=True)
         screen, _, _ = ScreenDetector.detect(image)
         if screen != GameScreen.CHALDEA_GATE:
             raise ValueError('日常 AP 核对时界面发生变化')
-        ocr = ScreenDetector.run_ocr(image)
+        ocr_img = image
+        if isinstance(image, Image.Image) and image.size != (1920, 1080):
+            ocr_img = image.resize((1920, 1080))
+        ocr = ScreenDetector.run_ocr(ocr_img)
         position = (synced_daily_coordinate(ocr, target.quest_id) if target.quest_id.startswith('atlas_cn_')
                     else ScreenDetector.find_target_quest_coordinate(ocr, target_quest=target.quest_id))
         if position is None:
@@ -54,7 +59,9 @@ def inspect_battle_quest(engine, target):
             nominal = engine.current_recommendation.laplace.get('quest_ap')
         observations.append({'quest_id':target.game_id, 'phase':target.phase,
                              'card_ap':daily_card_ap(ocr, position, nominal),
-                             'available_ap':current_ap(ocr)[0]})
+                             'available_ap':current_ap(ocr, ocr_img)[0]})
     if observations[0]['card_ap'] != observations[1]['card_ap']:
         raise ValueError('连续两帧的日常 AP 消耗不一致')
+    if not observations[0]['available_ap'] <= observations[1]['available_ap'] <= observations[0]['available_ap']+1:
+        raise ValueError('连续两帧的当前体力不一致')
     return observations[-1]

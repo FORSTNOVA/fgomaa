@@ -21,6 +21,7 @@ class QuestInfo(BaseModel):
     spot: str
     name: str
     ap: int
+    repeatable: bool = True
     enemies_count: int = 0
     traits: Dict[str, int] = Field(default_factory=dict)
 
@@ -150,6 +151,20 @@ class MasterMissionSolver:
             rem = total - cur
         else:
             rem = count
+
+        if re.search(r"在队伍内编[入人]至少1骑以上.{0,2}弓兵.{0,2}职阶的从者.*?关\d+次任意关卡", norm):
+            return MissionRequirement(trait="party_archer", count=rem, description=text_clean,
+                                      progress_cur=cur or 0, progress_total=count)
+
+        servant_attribute = re.fullmatch(r"(?:击败|败)\d+骑持有【([天人])】之力的从者(?:[（(]战斗中被召唤出来的敌人除外[）)])?", norm)
+        if servant_attribute:
+            trait = {"天": "sky_servant", "人": "human_servant"}[servant_attribute[1]]
+            return MissionRequirement(trait=trait, count=rem, description=text_clean,
+                                      progress_cur=cur or 0, progress_total=count)
+
+        if re.fullmatch(r"通关\d+次任意关卡", norm):
+            return MissionRequirement(trait="quest_clears", count=rem, description=text_clean,
+                                      progress_cur=cur or 0, progress_total=count)
 
         # 1. 识别活动限定专属战利品/活动任务
         # 例如: "在『终结·万圣节2026』中重新累计获得战利品【死亡拨片】50个"
@@ -337,7 +352,7 @@ class MasterMissionSolver:
         # 1. 过滤允许的关卡
         candidate_quests = [
             q for q in self.quests
-            if not allowed_wars or any(w in q.war for w in allowed_wars)
+            if q.repeatable and (not allowed_wars or any(w in q.war for w in allowed_wars))
         ]
 
         if not candidate_quests:

@@ -71,6 +71,12 @@ def freeze_battle_ai(payload,parser,data,region):
         enqueue('battle-script',script.get('battleScriptId',0))
 
     for stage in payload['data']['quest']['stages']:
+        for allocation in stage.get('aiAllocations',[]):
+            flags = allocation['applySvtType']
+            if not flags or set(flags) - {'own','npc'} or not allocation['individuality']['id']:
+                raise LaplaceError(f"未支持的关卡专用从者 AI 分配：{allocation}")
+            for identity in allocation['aiIds']:
+                enqueue('ai/svt',identity)
         for field in stage.get('fieldAis',[]):enqueue('ai/field',field['id'])
         for enemy in stage['enemies']:
             ai=enemy.get('ai') or {}

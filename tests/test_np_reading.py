@@ -5,10 +5,42 @@ from unittest.mock import MagicMock
 from PIL import Image
 
 from src.strategy.anchor_verifier import AnchorVerifier
-from src.strategy.screen_detector import ScreenDetector
+from src.strategy.screen_detector import ScreenDetector, GameScreen
 
 
 class TestNPReading(unittest.TestCase):
+    def test_maintenance_over_final_battle_is_reported_before_loading_or_victory(self):
+        frame=Image.new('RGB',(1920,1080),'gray')
+        rows=['战斗场次 3/3','敌方单位 还剩0名','服务器维护中','目前迦勒底正在维护调整中',
+              '预计开放时间','公元2026年11月07日20:00','退出','加载中']
+        ocr=[([[700,300],[1150,300],[1150,350],[700,350]],label,.9) for label in rows]
+        with patch.object(ScreenDetector,'run_ocr',return_value=ocr):
+            screen,_,details=ScreenDetector.detect(frame)
+        self.assertEqual(screen,GameScreen.MAINTENANCE)
+        self.assertIn('2026年11月07日20:00',details['reason'])
+
+    def test_actual_174_percent_with_gauge_edge(self):
+        for filename in ('np_174_gauge_edge.png','np_174_gauge_dim.png'):
+            with self.subTest(filename=filename):
+                image=Image.new('RGB',(1920,1080))
+                with Image.open(Path(__file__).parent/'fixtures'/filename) as crop:
+                    image.paste(crop,(335,982))
+                self.assertEqual(ScreenDetector.read_servant_np_percentages(image,slots=(1,)),{1:174})
+
+    def test_japanese_np_labels_with_horizontal_gauge_edges(self):
+        frame = Image.new('RGB', (1920, 1080))
+        with Image.open(Path(__file__).parent / 'fixtures/jp_nightingale_np.png') as crop:
+            frame.paste(crop, (810, 978))
+        self.assertEqual(ScreenDetector.read_servant_np_percentages(frame, slots=(2, 3)), {2: 113, 3: 130})
+
+    def test_expired_support_over_loading_tip(self):
+        def row(x,y,text):
+            return ([[x-10,y-10],[x+10,y-10],[x+10,y+10],[x-10,y+10]],text,.9)
+        words=[row(960,510,'该支援角色不存在。'),row(960,844,'退出'),row(1720,1020,'加载中')]
+        with patch.object(ScreenDetector,'run_ocr',return_value=words):
+            screen,_,_=ScreenDetector.detect(Image.new('RGB',(1920,1080),'white'))
+        self.assertEqual(screen,GameScreen.SUPPORT_UNAVAILABLE)
+
     def test_actual_167_percent_band_is_read_instead_of_fullscreen_seven(self):
         image=Image.new('RGB',(1920,1080))
         image.paste(Image.open(Path(__file__).parent/'fixtures/np_167_read_as_7.png'),(250,975))

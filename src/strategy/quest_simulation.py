@@ -16,6 +16,14 @@ def prepare_quest(engine, plan):
             )
             if not engine._ensure_laplace():
                 return False
+            if getattr(plan, "first_clear", False) and plan.kind in ("free", "friendship"):
+                from src.strategy.laplace import LaplaceService
+                original = engine.current_recommendation
+                if plan.kind == "free" or all(s['wave'] == s['turn'] for s in original.laplace['steps']):
+                    shorter = LaplaceService().simplify_loop(original, engine.chaldea_parser, engine.cancel_event)
+                    if shorter is not original:
+                        engine.log("[首通加速] 已在最低伤害下复核相同回合数的精简技能方案。")
+                        engine.current_recommendation = shorter
             engine.active_strategy = engine.current_recommendation.strategy
             engine.log(
                 f"★ [关卡智能对策] 敌方职阶: {engine.current_recommendation.enemy_class_cn} | "

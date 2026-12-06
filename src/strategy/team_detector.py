@@ -68,7 +68,7 @@ class TeamDetector:
                 if not valid:
                     logs.append("[注意] 当前队伍从者练度不满足全额充能要求，请确认是否继续出击！")
         else:
-            logs.append("[未命中] 未能匹配到专用 3T 策略，将使用通用指令或默认出击。")
+            logs.append("[预设匹配] 当前前排未匹配已有的预设 3T 队伍。")
 
         return party, strategy, logs
 

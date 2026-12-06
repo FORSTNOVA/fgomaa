@@ -11,11 +11,16 @@ import numpy as np
 
 from src.core.path_helper import get_resource_path, get_root_dir
 from src.strategy.anchor_verifier import AnchorVerifier
-from src.strategy.screen_detector import ScreenDetector
+from src.strategy.auto_party_assembler import deployment_slots, modal_yes_no_buttons, stage_point, to_stage_image
+from src.strategy.screen_detector import GameScreen, ScreenDetector
 
 
 class EquipmentError(RuntimeError):
     pass
+
+
+class EquipmentConnectionError(RuntimeError):
+    """网络仍阻塞装备操作，不能重新开始选装或重复提交保存。"""
 
 
 @dataclass(frozen=True)
@@ -27,20 +32,26 @@ class EquipmentTarget:
     mlb: bool
     max_level: int
     face_url: str
-    servant_name: str = ""
+    servant_id: int | None = None
     rarity: int = 0
+    level_bonuses: tuple[int, int] | None = None
+    effect_text: str = ""
 
 
 class CraftEssencePicker:
     MAX_ATTEMPTS = 3  # 共三次完整流程，包含首次。
     COLUMNS = (270, 550, 835, 1120, 1405, 1690)
-    SLOT_X = {1: 195, 2: 500, 4: 1115, 5: 1425, 6: 1735}
+    SLOT_X = {1: 195, 2: 500, 3: 805, 4: 1115, 5: 1425, 6: 1735}
+    LEVEL_LABEL = re.compile(r"(?:等级|Lv\.?|LV\.?)?(\d{1,3})/(\d{1,3})(?:等级)?")
 
     def __init__(self, controller, log=None):
         self.ctrl = controller
         self.log = log or (lambda text: None)
         self.templates = {}
         self.last_frame = None
+        self.required_ce_slots = set(self.SLOT_X)
+        self.connection_retries = 0
+        self.connection_waits = 0
 
     def cancelled(self):
         event = self.ctrl.cancel_event
@@ -50,10 +61,71 @@ class CraftEssencePicker:
         if self.cancelled():
             raise EquipmentError("任务已取消")
         img = self.ctrl.wait_for_still(timeout=2.0, min_still_duration=.2, diff_threshold=.012)
-        if img.size != (1920, 1080):
-            img = img.resize((1920, 1080))
-        self.last_frame = img
-        return img, ScreenDetector.run_ocr(img)
+        deadline = time.monotonic() + 90
+        waiting = False
+        next_retry = 0
+        while True:
+            img = to_stage_image(img)
+            self.last_frame = img
+            rows = ScreenDetector.run_ocr(img)
+            server = ScreenDetector.server_dialog(rows)
+            if self.cancelled():
+                raise EquipmentError("任务已取消")
+            if server is not None:
+                screen, info = server
+                if screen == GameScreen.MAINTENANCE:
+                    raise EquipmentConnectionError(info['reason'])
+                if time.monotonic() >= next_retry:
+                    if self.connection_retries >= 2:
+                        raise EquipmentConnectionError('礼装已重试连接两次，保留当前装备现场')
+                    self.connection_retries += 1
+                    self.log(f'[礼装重连 {self.connection_retries}/2] 已确认断线正文、退出和重试按钮，点击重试。')
+                    self.ctrl.click(*stage_point(self.ctrl,*info['retry_coord']),delay_after=.6)
+                    next_retry = time.monotonic() + 4
+            else:
+                find = ScreenDetector.find_text_coordinate
+                if any(find(rows, text, box) for text, box in (
+                        ('与服务器连接中断',(640,360,1280,550)), ('是否重试',(640,360,1280,550)),
+                        ('重试',(1100,770,1420,925)), ('退出',(500,770,820,925)), ('服务器维护中',(400,120,1520,740)))):
+                    raise EquipmentConnectionError('礼装页面的服务器提示未完整确认，保留现场')
+                spinner = any(find(rows, text, (1240,955,1900,1080)) for text in ('重连中','连接中'))
+                equip_page = (not waiting or self.is_picker(rows) or self.is_party(rows)
+                              or self.transfer_prompt(rows) or any(label in text for _,text,_ in rows for label in
+                                  ('队伍编制','队伍编成','筛选设定','消耗超过上限','恢复成变更前的状态')))
+                if not spinner and equip_page:
+                    if self.is_picker(rows):
+                        rows = self.read_level_labels(img, rows)
+                    return img, rows
+            if not waiting:
+                waiting = True
+                self.connection_waits += 1
+                self.log('[礼装等待] 等候网络恢复，重新核对当前页面和原装备槽。')
+            if time.monotonic() >= deadline:
+                raise EquipmentConnectionError('等待礼装连接恢复超时，保留当前装备现场')
+            time.sleep(.6)
+            img = self.ctrl.screencap(force_fresh=True,require_capture=True)
+
+    @classmethod
+    def read_level_labels(cls, image, rows):
+        """等级前缀或末尾句点异常时复读原框，两次读取的等级和上限必须一致。"""
+        verified = list(rows)
+        for i, (box, text, score) in enumerate(rows):
+            token = cls.normalize(text)
+            if score < .55 or cls.LEVEL_LABEL.fullmatch(token):
+                continue
+            if token.startswith('等级'):
+                token = token.removesuffix('.')
+            fraction = re.fullmatch(r"[\u3400-\u9fff]{1,3}(\d{1,3}/\d{1,3})", token)
+            if not fraction:
+                continue
+            xs, ys = zip(*box)
+            if not (170 < sum(xs)/len(xs) < 1820 and 550 <= min(ys) < 1040):
+                continue
+            crop = image.crop((int(min(xs))-2,int(min(ys))-2,int(max(xs))+2,int(max(ys))+2)).convert('RGB')
+            [(focused, confidence)], _ = ScreenDetector.get_ocr().text_recognizer([np.asarray(crop)])
+            if confidence >= .65 and cls.normalize(focused) == '等级' + fraction[1]:
+                verified[i] = (box, focused, confidence)
+        return verified
 
     @staticmethod
     def normalize(text):
@@ -73,7 +145,8 @@ class CraftEssencePicker:
         text = " ".join(cls.normalize(row[1]) for row in ocr)
         masked = any(label in text for label in ("筛选设定", "装备概念礼装的变更", "概念礼装选择",
                                                   "详细信息", "概念礼装详情", "取消队伍编制"))
-        return not masked and cls.button(ocr, "开始任务", (1400, 880, 1920, 1080)) is not None
+        return not masked and any(cls.button(ocr, label, (1250, 880, 1920, 1080)) is not None
+                                  for label in ("开始任务", "战斗开始"))
 
     def targets(self, rec, parser):
         from src.strategy.laplace import PublicData
@@ -87,7 +160,7 @@ class CraftEssencePicker:
             slot = int(slot)
             ce_id = detail.get("ce_id")
             owned = parser.craft_essences.get(ce_id)
-            if slot not in self.SLOT_X or not owned or not detail.get("is_owned"):
+            if slot == 3 or slot not in self.SLOT_X or not owned or not detail.get("is_owned"):
                 raise EquipmentError(f"第{slot}号位礼装不属于可装备的自有背包礼装")
             if (owned.lv, owned.is_mlb) != (detail.get("lv"), detail.get("is_mlb")):
                 raise EquipmentError("账号礼装等级或满破状态已变化，需重新模拟")
@@ -106,12 +179,55 @@ class CraftEssencePicker:
             servant_id = ids.get(slot, ids.get(str(slot)))
             if slot == 1 and not servant_id:
                 servant_id = rec.slot1_svt_id
-            servant = parser.servants.get(servant_id)
-            if servant is None:
+            if servant_id not in parser.servants:
                 raise EquipmentError(f"缺少第{slot}号位从者信息，无法核对礼装转移对象")
-            targets.append(EquipmentTarget(slot, ce_id, data["name"], owned.lv, owned.is_mlb, max_level,
-                                           url, servant.name, data.get("rarity", 0)))
+            bonuses, effect = self.equipment_info(data, owned.lv, owned.is_mlb)
+            targets.append(EquipmentTarget(deployment_slots(rec)[slot], ce_id, data["name"], owned.lv, owned.is_mlb, max_level,
+                                           url, servant_id, data.get("rarity", 0), bonuses, effect))
         return targets
+
+    @classmethod
+    def equipment_info(cls, data, level, mlb):
+        hp, atk = data.get("hpGrowth", []), data.get("atkGrowth", [])
+        if len(hp) != len(atk) or len(hp) != data.get("lvMax") or not 1 <= level <= len(hp):
+            return None, ""
+        levels = list(zip(hp, atk))
+        pair = levels[level-1]
+        if levels.count(pair) != 1:
+            return None, ""
+        effects = {skill.get("condLimitCount"): cls.normalize(skill["detail"]).split("[最大解放]")[0]
+                   for skill in data.get("skills", []) if skill.get("num") == 1 and skill.get("detail")}
+        effect = effects.get(4 if mlb else 0, "")
+        return pair, effect if effects.get(0) and effects.get(4) and effects[0] != effects[4] else ""
+
+    def equipment_header_matches(self, ocr, target):
+        """用名称、属性和技能核对顶部礼装；已装备仍须在重新打开的槽位确认。"""
+        if not target.level_bonuses or not self.is_picker(ocr) or not self.name_matches(ocr,target):
+            return False
+        bonuses = [[], []]
+        lines = []
+        for box,text,score in ocr:
+            if score < .60:
+                continue
+            x, y = (sum(p[i] for p in box) / len(box) for i in (0,1))
+            token = self.normalize(text)
+            if 325 <= y <= 370:
+                col = 0 if 1400 <= x <= 1590 else 1 if 1640 <= x <= 1840 else None
+                value = re.fullmatch(r"\(\+(\d+|\d{1,3}(?:,\d{3})+)\)", token)
+                if col is not None and value:
+                    bonuses[col].append(int(value[1].replace(",","")))
+            elif 410 <= x <= 1350 and 355 <= y <= 510:
+                lines.append((round(y/10),x,token))
+        if bonuses != [[n] for n in target.level_bonuses]:
+            return False
+        description = "".join(t for _,_,t in sorted(lines))
+        if target.mlb and "[最大解放]" in description:
+            return True
+        # 末行有时被截断；仍须完整读到仅属于该突破状态的技能正文。
+        if not target.effect_text:
+            return False
+        return (description == target.effect_text or
+                (target.mlb and description.startswith(target.effect_text + "[最大解")))
 
     @classmethod
     def cards(cls, ocr):
@@ -122,7 +238,7 @@ class CraftEssencePicker:
             if score < .55:
                 continue
             token = cls.normalize(text)
-            match = re.fullmatch(r"(?:等级|Lv\.?|LV\.?)?(\d{1,3})/(\d{1,3})(?:等级)?", token)
+            match = cls.LEVEL_LABEL.fullmatch(token)
             if not match:
                 continue
             x = sum(point[0] for point in box) / len(box)
@@ -200,38 +316,72 @@ class CraftEssencePicker:
     @staticmethod
     def transfer_buttons(img):
         """大号单字常被OCR漏检，同时匹配已取证的“否/是”两枚字形。"""
-        buttons = {}
-        for label, name, roi in ((False, "no", (570, 795, 750, 895)),
-                                 (True, "yes", (1170, 795, 1350, 895))):
-            template = cv2.imread(str(get_resource_path(f"data/templates/equipment_ui/transfer_{name}.png")))
-            if template is None:
-                raise EquipmentError("缺少礼装转移确认按钮模板")
-            region = cv2.cvtColor(np.array(img.crop(roi).convert("RGB")), cv2.COLOR_RGB2BGR)
-            _, score, _, point = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
-            if score < .90:
-                raise EquipmentError("无法同时确认礼装转移的否/是按钮")
-            buttons[label] = (roi[0] + point[0] + template.shape[1] // 2,
-                              roi[1] + point[1] + template.shape[0] // 2)
+        buttons = modal_yes_no_buttons(img)
+        if buttons is None:
+            raise EquipmentError("无法同时确认礼装转移的否/是按钮")
         return buttons
 
     def accept_transfer(self, img, ocr, target):
-        if not self.transfer_prompt(ocr):
-            return
+        from src.strategy.laplace import PublicData
+
+        if target.servant_id is None or not self.button(ocr, "变更后装备的从者", (700, 480, 1220, 535)):
+            raise EquipmentError(f"无法确认第{target.slot}号位的礼装转移目标")
+        servant = PublicData(cancel_event=self.ctrl.cancel_event).get("CN", "servant", target.servant_id)
         canonical = lambda text: re.sub(r"[\W_]", "", self.normalize(text)).casefold()
-        destination = "".join(text for box, text, _ in ocr
-                              if 480 <= min(point[1] for point in box) < 680)
-        if not target.servant_name or canonical(target.servant_name) not in canonical(destination):
-            raise EquipmentError("礼装转移目标从者与指定槽位不符或无法确认")
+        ascension_names = servant["ascensionAdd"]["overWriteServantName"]["ascension"]
+        expected = {canonical(name) for name in (servant["name"], *ascension_names.values()) if name}
+        # 标准弹窗把目标名放在固定一行；整屏检测会将中间带空格的名字拆开。
+        name_strip = np.asarray(img.crop((730, 584, 1190, 646)).convert('RGB'))
+        destination, _ = ScreenDetector.get_ocr().text_recognizer([name_strip])
+        if len(destination) != 1 or destination[0][1] < .65 or canonical(destination[0][0]) not in expected:
+            raise EquipmentError(f"礼装转移目标与第{target.slot}号位从者 ID {target.servant_id} 不符或无法确认")
         yes = self.transfer_buttons(img)[True]
-        self.ctrl.click(*yes, delay_after=.6)
+        self.ctrl.click(*stage_point(self.ctrl, *yes), delay_after=.6)
+
+    def release_unused_ce(self, modal):
+        close = self.button(modal, "关闭", (700, 750, 1210, 915))
+        if close is None:
+            raise EquipmentError("队伍消耗超限，未识别提示框关闭按钮")
+        self.ctrl.click(*stage_point(self.ctrl, *close), delay_after=.7)
+        _, edit = self.frame()
+        if self.button(edit, "决定", (1550, 910, 1920, 1080)) is None:
+            raise EquipmentError("关闭超限提示后未回到队伍编制页")
+        for slot in (6, 5):
+            if slot in self.required_ce_slots:
+                continue
+            x = self.SLOT_X[slot]
+            for box, label, score in edit:
+                cx, cy = (sum(p[axis] for p in box) / len(box) for axis in (0, 1))
+                cost = re.fullmatch(r"\d+\+(\d+)", self.normalize(label))
+                if abs(cx - x) < 150 and 880 <= cy <= 930 and score >= .55 and cost and int(cost[1]) > 0:
+                    self.ctrl.click(*stage_point(self.ctrl, x, 700), delay_after=.7)
+                    _, picker = self.frame()
+                    remove = self.button(picker, "卸除", (100, 530, 1840, 1079))
+                    if not self.is_picker(picker) or remove is None:
+                        raise EquipmentError(f"超限处理未确认第{slot}号位已装备礼装")
+                    self.ctrl.click(*stage_point(self.ctrl, *remove), delay_after=.5)
+                    _, cleared = self.frame()
+                    decide = self.button(cleared, "决定", (1300, 370, 1880, 535))
+                    if not self.is_picker(cleared) or decide is None or self.button(cleared, "卸除", (100, 530, 1840, 1079)):
+                        raise EquipmentError(f"第{slot}号位礼装卸除未确认")
+                    self.ctrl.click(*stage_point(self.ctrl, *decide), delay_after=.7)
+                    self.log(f"[队伍消耗] 已卸除模拟未使用的第{slot}号位礼装，释放 {cost[1]} 点消耗。")
+                    return
+        raise EquipmentError("队伍消耗超限，未找到可卸除的非方案后排礼装")
 
     def back_to_party(self):
         """只关闭已识别的子页；从不点击开始任务或用盲坐标保存。"""
+        saved = False
+        initial_waits = self.connection_waits
         for _ in range(7):
             img, ocr = self.frame()
             if self.is_party(ocr):
                 return
             joined = " ".join(text for _, text, _ in ocr)
+            if "消耗超过上限" in joined and "无法保存" in joined:
+                self.release_unused_ce(ocr)
+                saved = False
+                continue
             if self.transfer_prompt(ocr):
                 pos = self.transfer_buttons(img)[False]
             elif any(text in joined for text in ("取消队伍编制", "恢复成变更前的状态")):
@@ -241,32 +391,39 @@ class CraftEssencePicker:
             elif self.is_picker(ocr) or any(text in joined for text in ("概念礼装", "详细信息", "能力")):
                 pos = self.button(ocr, "关闭", (0, 0, 330, 155))
             elif any(text in joined for text in ("队伍编制", "队伍编成", "拖动修改从者配置")):
-                pos = self.button(ocr, "决定", (1500, 900, 1920, 1080))
+                if saved:
+                    time.sleep(.5)
+                    continue
+                pos = self.button(ocr, "决定", (1280, 900, 1920, 1080))
+                saved = pos is not None
             else:
                 pos = None
             if pos is None:
                 raise EquipmentError("无法确认返回出击确认页的安全按钮")
-            self.ctrl.click(*pos, delay_after=.7)
+            self.ctrl.click(*stage_point(self.ctrl, *pos), delay_after=.7)
+        if saved and self.connection_waits != initial_waits:
+            raise EquipmentConnectionError('重连后未确认编队保存已返回出击页，保留现场')
         raise EquipmentError("未能返回出击确认页")
 
     def open_slot(self, slot):
         self.back_to_party()
-        self.ctrl.click(self.SLOT_X[slot], 700, delay_after=.7)
-        _, ocr = self.frame()
+        self.ctrl.click(*stage_point(self.ctrl, self.SLOT_X[slot], 700), delay_after=.7)
+        img, ocr = self.frame()
         if not self.is_picker(ocr):
             raise EquipmentError(f"第{slot}号位未进入概念礼装选择页")
+        return img,ocr
 
     def clear_filters(self, target=None):
         _, ocr = self.frame()
         pos = self.button(ocr, "筛选", (1300, 130, 1590, 250))
         if not self.is_picker(ocr) or pos is None:
             raise EquipmentError("未确认礼装筛选按钮")
-        self.ctrl.click(*pos, delay_after=.5)
+        self.ctrl.click(*stage_point(self.ctrl, *pos), delay_after=.5)
         _, ocr = self.frame()
         reset = self.button(ocr, "回到初始设定", (0, 880, 800, 1080))
         if not reset or "筛选设定" not in " ".join(row[1] for row in ocr):
             raise EquipmentError("未确认礼装筛选设定")
-        self.ctrl.click(*reset, delay_after=.4)
+        self.ctrl.click(*stage_point(self.ctrl, *reset), delay_after=.4)
         if target is not None and 1 <= target.rarity <= 5:
             from src.strategy.servant_picker import ServantPicker
             filters = ServantPicker(self.ctrl, self)
@@ -277,7 +434,7 @@ class CraftEssencePicker:
         decide = self.button(ocr, "决定", (1250, 880, 1900, 1080))
         if not decide:
             raise EquipmentError("未确认筛选决定按钮")
-        self.ctrl.click(*decide, delay_after=.5)
+        self.ctrl.click(*stage_point(self.ctrl, *decide), delay_after=.5)
 
     @classmethod
     def static_diff(cls, before, after, ocr):
@@ -288,13 +445,16 @@ class CraftEssencePicker:
 
     def to_top(self, deadline):
         still = 0
+        current=self.frame()
         while time.monotonic() < deadline:
-            before, ocr = self.frame()
+            before, ocr = current
             if not self.is_picker(ocr):
                 raise EquipmentError("查找期间离开礼装列表")
             position = self.scroll_position(before)
-            self.ctrl.swipe(1100, 620, 1100, 970, duration_ms=350)
-            after, _ = self.frame()
+            swipe_x = stage_point(self.ctrl, 1100, 620)[0]
+            self.ctrl.swipe(swipe_x, 620, swipe_x, 970, duration_ms=350)
+            current=self.frame()
+            after, _ = current
             near_top = position is None or position <= .015
             # 大背包的滚动条小于1.5%仍可能遮住首行，必须看见完整首行并确认不再移动。
             first_row = any(540 <= card["roi"][1] <= 600 for card in self.cards(ocr))
@@ -316,18 +476,43 @@ class CraftEssencePicker:
             return None
         return float(np.clip((thumb[0] - 6) / max(1, len(pixels) - len(thumb) - 12), 0, 1))
 
-    def find(self, target, verify_only=False):
+    def equipped_target_visible(self,img,ocr,target):
+        if not self.is_picker(ocr) or not self.name_matches(ocr,target):return False
+        matches=[card for card in self.cards(ocr) if self.removed_card(ocr,card)
+                 and self.card_matches_stats(card,target) and self.face_score(img,card,target)>=.80]
+        return len(matches)==1
+
+    def find(self, target, verify_only=False, initial=None):
         # 大背包正常翻页不能被三分钟限制误当成“没有目标礼装”。
         deadline = time.monotonic() + 600
+        img,ocr=initial if initial is not None else self.frame()
+        if not self.is_picker(ocr):raise EquipmentError("查找期间离开礼装列表")
+        if initial is not None and self.equipment_header_matches(ocr,target):
+            self.log(f"[槽位装备信息] 第{target.slot}号位【{target.name} Lv{target.level}】名称、HP/ATK加成及突破效果一致，直接通过。")
+            if not verify_only:self.back_to_party()
+            return True
+        if self.equipped_target_visible(img,ocr,target):
+            self.log(f"[礼装快速核验] 第{target.slot}号位【{target.name}】名称、等级、满破与已装备标记一致，跳过列表回顶和遍历。")
+            if not verify_only:self.back_to_party()
+            return
         self.clear_filters(target)
         self.to_top(deadline)
         still = 0
+        current=self.frame()
+        first_image = current[0]
+        first_page = []
+        pages = 0
         while time.monotonic() < deadline:
-            img, ocr = self.frame()
+            img, ocr = current
             if not self.is_picker(ocr):
                 raise EquipmentError("查找期间离开礼装列表")
+            pages += 1
             for card in self.cards(ocr):
-                if not self.card_matches_stats(card, target) or self.face_score(img, card, target) < .80:
+                stats_match = self.card_matches_stats(card, target)
+                face = self.face_score(img, card, target) if stats_match else None
+                if pages == 1:
+                    first_page.append((card["point"], card["level"], card["cap"], face))
+                if face is None or face < .80:
                     continue
                 if verify_only:
                     if self.name_matches(ocr, target) and self.removed_card(ocr, card):
@@ -336,44 +521,63 @@ class CraftEssencePicker:
                 if self.name_matches(ocr, target) and self.removed_card(ocr, card):
                     self.back_to_party()
                     return
-                self.ctrl.click(*card["point"], delay_after=.5)
+                self.ctrl.click(*stage_point(self.ctrl, *card["point"]), delay_after=.5)
                 selected, selected_ocr = self.frame()
                 if self.transfer_prompt(selected_ocr):
                     self.accept_transfer(selected, selected_ocr, target)
                     selected, selected_ocr = self.frame()
-                # 选择后再检查卸除标记对应的实际等级和满破，不能复用点击前的判断。
-                current = [row for row in self.cards(selected_ocr)
-                           if self.removed_card(selected_ocr, row) and self.card_matches_stats(row, target)
-                           and self.face_score(selected, row, target) >= .80]
-                if not self.name_matches(selected_ocr, target) or len(current) != 1:
-                    raise EquipmentError(f"第{target.slot}号位所选礼装名称、等级或满破未通过复核")
-                decide = self.button(selected_ocr, "决定", (1500, 370, 1880, 535))
+                # 列表边缘可裁掉卸除标记，选中预览的属性与技能仍能独立验证。
+                if not self.equipment_header_matches(selected_ocr, target):
+                    current = [row for row in self.cards(selected_ocr)
+                               if self.removed_card(selected_ocr, row) and self.card_matches_stats(row, target)
+                               and self.face_score(selected, row, target) >= .80]
+                    if not self.name_matches(selected_ocr, target) or len(current) != 1:
+                        raise EquipmentError(f"第{target.slot}号位所选礼装名称、等级或满破未通过复核")
+                decide = self.button(selected_ocr, "决定", (1300, 370, 1880, 535))
                 if decide is None:
                     raise EquipmentError("未确认礼装装备决定按钮")
-                self.ctrl.click(*decide, delay_after=.7)
+                self.ctrl.click(*stage_point(self.ctrl, *decide), delay_after=.7)
                 self.back_to_party()
                 return
             position = self.scroll_position(img)
             if position is not None and position >= .985:
                 break
-            self.ctrl.swipe(1100, 970, 1100, 770, duration_ms=350)
-            after, _ = self.frame()
+            swipe_x = stage_point(self.ctrl, 1100, 970)[0]
+            self.ctrl.swipe(swipe_x, 970, swipe_x, 770, duration_ms=350)
+            current=self.frame()
+            after, _ = current
             still = still + 1 if self.static_diff(img, after, ocr) < .004 else 0
             if still >= 3:
                 break
         action = "复核已装备" if verify_only else "找到可装备"
-        raise EquipmentError(f"未能{action}第{target.slot}号位【{target.name} Lv{target.level} {'满破' if target.mlb else '未满破'}】")
+        start_position = self.scroll_position(first_image)
+        folder = get_root_dir() / ".app_profile/equipment_errors"
+        folder.mkdir(parents=True, exist_ok=True)
+        evidence = folder / f"{time.time_ns()}_slot{target.slot}_first.png"
+        first_image.save(evidence)
+        raise EquipmentError(
+            f"未能{action}第{target.slot}号位【{target.name} Lv{target.level} {'满破' if target.mlb else '未满破'}】。"
+            f"已查{pages}页，首屏滑块{start_position}，各格坐标/等级/上限/同级头像分{first_page}，截图 {evidence}"
+        )
 
     def equip_and_verify(self, targets):
+        self.required_ce_slots = {target.slot for target in targets}
+        initial_waits = self.connection_waits
+        needs_final_check = False
         for target in targets:
             self.log(f"  [自动礼装] 第{target.slot}号位选择【{target.name} Lv{target.level} {'满破' if target.mlb else '未满破'}】")
-            self.open_slot(target.slot)
-            self.find(target)
+            initial=self.open_slot(target.slot)
+            if self.find(target,initial=initial) is not True:
+                needs_final_check = True
         # 所有槽位装备后独立逐槽复核，发现被后来操作挪走的礼装也必须失败。
-        for target in targets:
-            self.open_slot(target.slot)
-            self.find(target, verify_only=True)
-            self.back_to_party()
+        if needs_final_check or self.connection_waits != initial_waits:
+            for target in targets:
+                initial=self.open_slot(target.slot)
+                self.find(target, verify_only=True,initial=initial)
+                self.back_to_party()
+        self.verify_party_cost()
+
+    def verify_party_cost(self):
         _, ocr = self.frame()
         if not self.is_party(ocr):
             raise EquipmentError("礼装核验后未回到出击确认页")
@@ -383,6 +587,18 @@ class CraftEssencePicker:
                 raise EquipmentError("装备礼装后队伍COST超限")
 
     def ensure(self, rec, parser):
+        if rec is not None and rec.laplace.get('reused_from_phase') and not self.cancelled():
+            try:
+                for target in self.targets(rec, parser):
+                    img, ocr = self.open_slot(target.slot)
+                    if not (self.equipment_header_matches(ocr, target) or self.equipped_target_visible(img, ocr, target)):
+                        raise EquipmentError(f"第{target.slot}号位礼装未通过快速核对")
+                    self.back_to_party()
+                self.verify_party_cost()
+                self.log("[首通礼装复用] 已逐槽确认礼装、等级与满破，直接沿用。")
+                return True
+            except EquipmentError as exc:
+                self.log(f"[首通礼装复用] {exc}，重新装备并复核。")
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
             if self.cancelled():
                 return False
@@ -391,6 +607,8 @@ class CraftEssencePicker:
                 self.equip_and_verify(self.targets(rec, parser))
                 self.log("[礼装通过] 全部必需礼装已装备到指定槽位并独立复核。")
                 return True
+            except EquipmentConnectionError:
+                raise
             except Exception as error:
                 if self.cancelled():
                     return False

@@ -60,6 +60,23 @@ class TestFirstClearAPI(unittest.TestCase):
             response=self.request('/api/quests/run',{'queue':[{'quest_id':'unknown','runs':1}]})
         self.assertEqual(response.args[1],400)
 
+    def test_rank_scope_checks_the_screen_without_imported_quest_records(self):
+        self.state.chaldea_parser.servants = {}
+        self.state.chaldea_parser.quest_records_complete = False
+        result = self.request('/api/quests/first-clear/catalog?device_serial=target&war_id=1001')
+        self.assertTrue(result.args[0]['screen_driven'])
+        self.assertIsNone(result.args[0]['candidate_count'])
+        with patch('src.workflows.first_clear_runner.FirstClearRunner') as runner:
+            done = threading.Event()
+            def run(options, **kwargs):
+                self.assertEqual(options.war_ids, [1001])
+                done.set()
+                return SimpleNamespace(success=True,error='')
+            runner.return_value.run.side_effect = run
+            result = self.request('/api/quests/first-clear/run',{'device_serial':'target','options':{'war_ids':[1001]}})
+            self.assertTrue(result.args[0]['success'])
+            self.assertTrue(done.wait(1))
+
     def test_disabled_limits_are_passed_to_worker_as_null(self):
         captured={};finished=threading.Event()
         def run(options,**kwargs):

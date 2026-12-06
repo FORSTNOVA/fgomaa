@@ -8,16 +8,22 @@ Smart Perception-driven FGO Automation Engine
 from __future__ import annotations
 import re
 import time
+from itertools import combinations
 from typing import Optional, Callable, Dict, Any, List, Tuple
+import cv2
+import numpy as np
 from PIL import Image
 
+from src.core.task_scope import battle_cleared
 from src.core.controller import FGOController
 from src.strategy.screen_detector import ScreenDetector, GameScreen
 from src.strategy.anchor_verifier import AnchorVerifier
-from src.strategy.battle_plans import BattlePlanManager, TeamStrategy
+from src.strategy.first_clear_replay import active_replay
+from src.strategy.recorded_battle import RecordedAction
+from src.strategy.battle_plans import BattlePlanManager, TeamStrategy, uses_chen_gong_substitute
 from src.strategy.team_detector import TeamDetector
 from src.strategy.auto_team_builder import AutoTeamBuilder, AutoTeamRecommendation, QUEST_ENEMY_PROFILES, SERVANT_TACTICAL_DB
-from src.strategy.auto_party_assembler import AutoPartyAssembler
+from src.strategy.auto_party_assembler import AutoPartyAssembler, to_stage_image
 from src.parser.chaldea_parser import ChaldeaParser
 
 
@@ -56,6 +62,10 @@ class SmartEngine:
 
     def _ensure_laplace(self) -> bool:
         from src.strategy.laplace import LaplaceService, recommendation_signature
+        if self.is_cancelled():
+            self.active_strategy = None
+            self.log("[出击暂停] 已收到停止请求，保留当前界面。")
+            return False
         rec = self.current_recommendation
         if rec is None or self.chaldea_parser is None:
             self.active_strategy = None
@@ -68,7 +78,8 @@ class SmartEngine:
             return True
         if not LaplaceService().validate(rec, self.chaldea_parser, self.cancel_event, self.log):
             self.active_strategy = None
-            self.log("[出击停止] Laplace 校验未通过，不点击出击。")
+            if not self.is_cancelled():
+                self.log("[出击停止] Laplace 校验未通过，不点击出击。")
             return False
         self.active_strategy = rec.strategy
         return True
@@ -97,67 +108,91 @@ class SmartEngine:
             return False
         return True
 
-    def _get_current_np_and_ready_skills(self) -> Tuple[Dict[int, int], Dict[Tuple[int, int], bool]]:
+    def _get_current_np_and_ready_skills(self, required_slots=None) -> Tuple[Dict[int, int], Dict[Tuple[int, int], bool]]:
         """
-        截取当前战斗画面，准确读取 1~3 号位实时 NP% 与 9 个从者技能的实时冷却就绪状态
+        默认读取全队；确定宝具顺序时只核验要出宝具的物理槽位。
         """
+        required_slots = tuple((1, 2, 3) if required_slots is None else required_slots)
         np_map, ready_skills = {}, {}
         for attempt in range(3):
             if self.is_cancelled():
                 return {}, {}
-            img = self.ctrl.screencap(force_fresh=True)
+            img = self.ctrl.screencap(force_fresh=True, require_capture=True)
             ready_skills = AnchorVerifier.detect_ready_skills(img)
-            np_map = ScreenDetector.read_servant_np_percentages(img)
-            if len(np_map) == 3:
+            np_map = ScreenDetector.read_servant_np_percentages(img, slots=required_slots)
+            if all(slot in np_map for slot in required_slots):
                 break
             if attempt < 2:
                 self.log("  [NP复核] 局部读数未完整确认，重新截图核对。")
                 time.sleep(0.2)
         return np_map, ready_skills
 
-    def _is_forbidden_skill(self, servant_idx: int, skill_idx: int, is_final_wave: bool) -> bool:
+    def _proved_oberon_finisher(self, turn_no, actor, target):
+        from src.strategy.laplace import recommendation_signature
+        rec = self.current_recommendation
+        proof = rec.laplace
+        if (turn_no is None or target is None or not proof.get('passed')
+                or proof.get('engine') != 'Chaldea Laplace' or self.active_strategy != rec.strategy
+                or self.chaldea_parser is None):
+            return False
+        turns = rec.strategy.turns
+        steps = proof['steps']
+        if (turn_no not in turns or len(steps) <= turn_no or not steps[-1]['cleared']
+                or set(turns) != set(range(1, len(steps) + 1))
+                or not any((a.servant, a.skill, a.target) == (actor, 3, target) for a in turns[turn_no].skills)
+                or turns[turn_no].np_servant != target):
+            return False
+        for index in range(turn_no, len(steps) + 1):
+            step, directive = steps[index - 1], turns[index]
+            if (step['turn'] != index or directive.attack_mode != 'np' or step['attack_mode'] != 'np'
+                    or step['np_servant'] != directive.np_servant):
+                return False
+            if index > turn_no and (directive.np_servant == target
+                    or any(target in (a.servant, a.target) for a in directive.skills)
+                    or any(m.target == target or (m.swap and target in m.swap) for m in directive.master_skills)):
+                return False
+        return proof.get('signature') == recommendation_signature(rec, self.chaldea_parser)
+
+    def _is_forbidden_skill(self, servant_idx: int, skill_idx: int, is_final_wave: bool,
+                            *, planned_turn=None, target_idx=None) -> bool:
         """
         判断某个技能是否为不可用/条件受限/自爆/永眠等技能：
         - 已经在 failed_combat_skills 释放失败黑名单中的技能，一律禁止重复尝试！
         - 哈贝特洛特 (1号位主核) 的 3 技能【守护妖精】会赋予女性队友无敌并使自身即死退场，严禁释放！
         - 奥尔加玛丽 (U-Olga Marie) 1 技能【终极UEX】严格要求 NP >= 100%，3 技能【究极宣言 EX】第三再临置灰禁用，严禁释放！
-        - 奥伯龙 3 技能【梦之终结】回合末永久睡眠，严禁在非关底波次 (Wave 1/2) 提前释放！
+        - 奥伯龙 3 技能使目标回合末永久睡眠。提前释放须有该目标最后一次出手的原生证明。
         """
         if (servant_idx, skill_idx) in self.failed_combat_skills:
             return True
         ids = getattr(self.current_recommendation, "party_servant_ids", {}) if self.current_recommendation else {}
         logical = next((slot for slot, physical in self.party_slot_to_screen_slot.items() if physical == servant_idx), servant_idx)
-        if ids:
-            sid = ids.get(logical)
-            if sid == 404200 and skill_idx == 3:
-                return True
-            if sid == 2800100 and skill_idx == 3 and not is_final_wave:
-                return True
+        sid = ids.get(logical)
 
         dps_name = self.current_recommendation.slot1_dps if self.current_recommendation else ""
         sup2_name = self.current_recommendation.slot2_support if self.current_recommendation else ""
         sup4_name = self.current_recommendation.slot4_backline_support if self.current_recommendation else ""
         slot1_name = getattr(self, "_last_combat_slot1_name", "")
-        combined_dps = f"{dps_name} {slot1_name}"
+        actor_name = dps_name if logical == 1 else ""
+        if sid is None and servant_idx == 1:
+            actor_name += f" {slot1_name}"
 
         # 哈贝特洛特 3 技能即死自爆
-        if servant_idx == 1 and skill_idx == 3 and "哈贝特洛特" in combined_dps:
+        if skill_idx == 3 and (sid == 404200 or (sid is None and "哈贝特洛特" in actor_name)):
             return True
 
         # 奥尔加玛丽（U-Olga Marie）特殊前置条件技能限制
-        if servant_idx == 1 and any(k in combined_dps for k in ["奥尔加玛丽", "所罗门", "奥尔加", "阿尼姆斯菲亚", "阳"]):
+        if sid == 4000100 or any(k in actor_name for k in ["奥尔加玛丽", "所罗门", "奥尔加", "阿尼姆斯菲亚", "阳"]):
             # 1 技能【终极UEX】必须 100% NP 才能开
             # 3 技能【究极宣言 EX】第一/第二再临才能开，实战第三再临置灰
             if skill_idx in (1, 3):
                 return True
 
         # 奥伯龙 3 技能关底前禁止
-        if not is_final_wave and skill_idx == 3:
-            logical_slot = next((slot for slot, physical in self.party_slot_to_screen_slot.items()
-                                 if physical == servant_idx and slot in (2, 4)), None)
-            if ((logical_slot == 2 and "奥伯龙" in sup2_name)
-                    or (logical_slot == 4 and "奥伯龙" in sup4_name)):
-                return True
+        oberon = (sid == 2800100 or (sid is None and (
+            (logical == 2 and "奥伯龙" in sup2_name) or (logical == 4 and "奥伯龙" in sup4_name))))
+        if oberon and not is_final_wave and skill_idx == 3:
+            target = next((s for s, physical in self.party_slot_to_screen_slot.items() if physical == target_idx), None)
+            return not self._proved_oberon_finisher(planned_turn, logical, target)
         return False
 
     def _dynamic_top_up_and_cooldown_recovery(
@@ -181,6 +216,8 @@ class SmartEngine:
         if initial_np_map is not None and 1 in initial_np_map:
             np1 = initial_np_map[1]
         else:
+            if isinstance(img, Image.Image) and img.size != (1920, 1080):
+                img = img.resize((1920, 1080))
             full_ocr = ScreenDetector.run_ocr(img)
             np_map = AnchorVerifier.extract_servant_np_percentages(full_ocr)
             np1 = np_map.get(1, 0)
@@ -244,7 +281,20 @@ class SmartEngine:
 
         return np1
 
-    def _wait_after_attack(self, max_wait: float = 25.0) -> None:
+    def _confirm_chen_gong_substitute(self, frame, wave, changed):
+        rec = self.current_recommendation
+        if (changed != [2] or wave!=2 or not rec or getattr(rec,'slot1_svt_id',None)!=504400
+                or not rec.laplace.get('passed')
+                or not uses_chen_gong_substitute(rec.strategy,len(rec.laplace.get('waves',[])))
+                or self.party_slot_to_screen_slot.get(2)!=2 or self.party_slot_to_screen_slot.get(4)!=4):
+            return False
+        if self.ctrl._swap_name(frame,2,in_dialog=False)!=rec.slot4_backline_support:
+            return False
+        self.party_slot_to_screen_slot.update({2:0,4:2})
+        self.log(f'[陈宫宝具] 已核对【{rec.slot4_backline_support}】自然补入前排2号位，按关底方案释放技能。')
+        return True
+
+    def _wait_after_attack(self, max_wait: float = 25.0, *, previous=None, recorded=False) -> bool:
         """
         选卡出击后的智能动画等待闭环：
         等待宝具动画、普通攻击、波次切换与敌方行动完全结束，
@@ -252,26 +302,95 @@ class SmartEngine:
         既不提前在动画中乱点，也不多浪费一秒等待时间！
         """
         self.log("  [回合演出] 指令卡已发出，正在监控宝具演出与回合流转...")
-        time.sleep(3.8)
-        start_wait = time.time()
-        check_count = 0
+        start_wait = time.monotonic()
+        next_detection = start_wait + 1.5
+        replay = active_replay(self.ctrl)
+        if replay and replay.reference:
+            # 前次出牌到下一波/胜利的耗时只用于推迟全文 OCR。攻击按钮仍然逐帧检查。
+            quiet = min(12.0, max_wait - 2, replay.reference.animation_seconds * .7)
+            next_detection = start_wait + max(1.5, quiet)
+        faces = getattr(self.ctrl, "_attack_portraits", None)
+        self.ctrl._attack_portraits = None
+        verified_plan = getattr(self, "current_recommendation", None)
+        track_front = (isinstance(faces, tuple) and len(faces) == 3 and previous is not None
+                       and (recorded or (verified_plan is not None and verified_plan.laplace.get("passed"))))
+        left_command = False
+        next_counter_check = start_wait
+        previous_mismatch = None
+        connection_retries = 0
+        deadline = start_wait + max_wait
 
-        while time.time() - start_wait < max_wait:
+        while time.monotonic() < deadline:
             if self.is_cancelled():
-                return
-            frame = self.ctrl.screencap(force_fresh=True)
-            if AnchorVerifier.is_attack_button_ready(frame):
-                self.log("  √ [回合就绪] 检测到下一回合右下角【攻击】按钮已亮起就绪！")
-                return
+                return False
+            frame = self.ctrl.screencap(force_fresh=True, require_capture=True)
+            ready = AnchorVerifier.is_attack_button_ready(frame)
+            can_read_turn = ready and (left_command or time.monotonic() - start_wait >= 3.8)
+            if not ready:
+                left_command = True
+            if can_read_turn and previous is None and connection_retries == 0:
+                self._battle_screen_handoff = (time.monotonic(), frame, None, getattr(self.ctrl, '_last_input_at', None))
+                return True
 
-            check_count += 1
-            if check_count % 2 == 0:
-                sc, _, _ = ScreenDetector.detect(frame)
-                if sc in [GameScreen.BATTLE_RESULT, GameScreen.CONTINUE_QUEST, GameScreen.POPUP_DIALOG]:
-                    self.log(f"  √ [战斗结束] 检测到画面已进入结算阶段 ({sc.value})！")
-                    return
+            now = time.monotonic()
+            if now >= next_detection or (can_read_turn and now >= next_counter_check):
+                detected = ScreenDetector.detect(frame)
+                screen, _, data = detected
+                if screen==GameScreen.MAINTENANCE:
+                    raise RuntimeError(data['reason'])
+                if screen == GameScreen.SERVER_RETRY:
+                    if connection_retries == 2:
+                        raise RuntimeError("出牌后已重试连接两次，服务器仍提示连接中断，保留本回合现场。")
+                    connection_retries += 1
+                    self.log(f"[战斗重连 {connection_retries}/2] 点击重试，继续核验已发出指令卡的结果。")
+                    self.ctrl.click(*data['retry_coord'], delay_after=.5)
+                    resumed = time.monotonic()
+                    deadline = resumed + max_wait
+                    next_counter_check = next_detection = resumed + 4.0
+                    continue
+                if screen == GameScreen.BATTLE_DEFEAT or (previous is not None and screen == GameScreen.POPUP_DIALOG
+                        and any(word in "".join(data.get("all_texts", []))
+                                for word in ("全军覆没", "战斗失败", "是否撤退", "败北"))):
+                    self.log("[战斗停止] 出牌后检测到失败或撤退提示。")
+                    return False
+                wave, turn = data.get("wave"), data.get("turn")
+                advanced = (can_read_turn and previous is not None and screen == GameScreen.BATTLE_COMBAT
+                            and wave in (previous[0], previous[0]+1) and turn == previous[1]+1)
+                if advanced and track_front:
+                    # 出牌前已完成本回合的换人。若回合间发生意外退场，旧槽位的技能不能再用。
+                    changed = []
+                    for slot, face in enumerate(faces, 1):
+                        current = AnchorVerifier.front_portrait(frame, slot)
+                        if face.std() >= 18 and (current.std() < 18 or AnchorVerifier.portrait_changed(face, current)):
+                            changed.append(slot)
+                    if changed:
+                        if previous_mismatch == (wave, turn, changed):
+                            if not self._confirm_chen_gong_substitute(frame,wave,changed):
+                                self.log(f"[阵容停止] 连续两帧确认前排 {changed} 号位与出牌前不符，停止使用原槽位策略。")
+                                return False
+                        else:
+                            previous_mismatch = (wave, turn, changed)
+                            advanced = False
+                result_popup = (screen == GameScreen.POPUP_DIALOG and
+                                ((previous is None and connection_retries == 0) or any(t in "".join(data.get("all_texts", []))
+                                                         for t in ("好友申请", "不申请", "成为好友"))))
+                if advanced or result_popup or screen in (GameScreen.BATTLE_RESULT, GameScreen.CONTINUE_QUEST):
+                    self._battle_screen_handoff = (time.monotonic(), frame, detected, getattr(self.ctrl, '_last_input_at', None))
+                    self.log(f"[回合核验] 已确认第{wave}波、第{turn}回合。" if advanced else f"[战后界面] {screen.value}")
+                    return True
+                # 等待期间选卡页、旧计数和宝具动画均不触发输入。
+                next_counter_check = time.monotonic() + .65
+                next_detection = time.monotonic() + 2.5
 
-            time.sleep(0.85)
+            if self.cancel_event is not None:
+                if self.cancel_event.wait(.25):
+                    return False
+            else:
+                time.sleep(.25)
+        if connection_retries:
+            raise RuntimeError(f"出牌后重试连接 {connection_retries} 次，等待超时仍未确认下一回合或结算，保留本回合现场。")
+        self.log("[出牌等待超时] 未确认下一回合或结算，停止本场操作。")
+        return False
 
     def _combat_np_after_actions(self, wave, is_extra_turn_in_wave, real_turn_num, initial_np_map=None):
         if self.current_recommendation and self.current_recommendation.laplace.get("passed"):
@@ -282,17 +401,38 @@ class SmartEngine:
             if turn is None:
                 self.log("[Laplace 停止] 当前波次没有已校验的行动，停止选卡。")
                 return None
-            if turn and turn.attack_mode == "facecards":
+            if turn.attack_mode in ("facecards", "charge_wait"):
                 return 0  # This action was proved without NP or a particular hand.
             logical = turn.np_servant if turn and turn.np_servant else 1
             physical = self.party_slot_to_screen_slot.get(logical, logical)
-            percentages, _ = self._get_current_np_and_ready_skills()
+            percentages, _ = self._get_current_np_and_ready_skills(required_slots=(physical,))
             value = percentages.get(physical)
-            if value is None or value < 100:
-                self.log(f"[Laplace 停止] 技能释放后{physical}号位 NP={value if value is not None else '未识别'}，与校验方案不一致。")
+            if value is None:
+                self.log(f"[Laplace 停止] 未读清{physical}号位当前 NP，停止释放宝具。")
+                return None
+            if value < 100:
+                self.log(f"[Laplace 停止] {physical}号位当前 NP 为 {value}%，释放宝具需要至少 100%。")
                 return None
             return value
         return self._dynamic_top_up_and_cooldown_recovery(wave, is_extra_turn_in_wave, real_turn_num, initial_np_map)
+
+    def _cast_planned_action(self, action):
+        if action.kind == "skill":
+            ok = self.ctrl.cast_servant_skill(action.actor, action.skill, target_idx=action.target)
+        elif action.swap:
+            rec = self.current_recommendation
+            if rec is not None and 'party_hud_labels' in rec.laplace:
+                actors = {physical: logical for logical, physical in self.party_slot_to_screen_slot.items()}
+                names = tuple(rec.laplace['party_hud_labels'][str(actors[physical])][0] for physical in action.swap)
+                ok = self.ctrl.cast_master_skill(action.skill, swap=list(action.swap), expected_swap_names=names)
+            else:
+                ok = self.ctrl.cast_master_skill(action.skill, swap=list(action.swap))
+        else:
+            ok = self.ctrl.cast_master_skill(action.skill, target_idx=action.target)
+        replay = active_replay(self.ctrl)
+        if ok and replay and replay.current:
+            replay.current.actions.append(action)
+        return ok
 
     def _execute_turn_actions(self, turn_data: Any, wave: int) -> bool:
         """
@@ -308,11 +448,57 @@ class SmartEngine:
            - 正常按屏幕槽位映射释放所有从者技能与御主技能。
         """
         is_final_wave = (wave >= 3)
+        rec = self.current_recommendation
+        if rec and ('turn_limit' in rec.laplace or rec.laplace.get('gauge_schedule') or rec.laplace.get('mixed_gauge_turns')):
+            is_final_wave = wave == len(rec.laplace['steps'])
+        elif rec and rec.laplace.get('gauge_hp'):
+            is_final_wave = wave == len(rec.laplace['gauge_hp'])
+        elif rec and rec.laplace.get('reinforcement'):
+            is_final_wave = wave == len(rec.laplace['steps'])
+        elif (not is_final_wave and rec and rec.laplace.get("passed")
+                and len(rec.laplace.get("waves", [])) == wave):
+            previous = None
+            for _ in range(4):
+                if self.is_cancelled():
+                    return False
+                frame = to_stage_image(self.ctrl.screencap(force_fresh=True, require_capture=True))
+                counter = ScreenDetector.read_battle_counter(frame) if AnchorVerifier.is_attack_button_ready(frame) else None
+                if counter is not None and counter != (wave, wave):
+                    self.log(f"[关底核验] 实机为 {counter[0]}/{counter[1]}，与计划末波 {wave}/{wave} 不符。")
+                    return False
+                if counter is not None and counter == previous:
+                    break
+                previous = counter
+                time.sleep(.18)
+            else:
+                self.log("[关底核验] 未连续两帧确认指令页和末波计数，保留现场。")
+                return False
+            is_final_wave = True
+        replay = active_replay(self.ctrl)
+        if replay and replay.reference:
+            for action in replay.reference.actions:
+                if self.is_cancelled() or (action.kind == "skill" and
+                        self._is_forbidden_skill(action.actor, action.skill, is_final_wave, planned_turn=wave, target_idx=action.target)):
+                    return False
+                if not self._cast_planned_action(action):
+                    return False
+                if action.swap:
+                    a, b = action.swap
+                    for logical, physical in self.party_slot_to_screen_slot.items():
+                        if physical in (a, b):
+                            self.party_slot_to_screen_slot[logical] = b if physical == a else a
+            return True
+
         swap_action = next((m for m in turn_data.master_skills if m.swap), None)
+        if (swap_action and swap_action.swap==[2,4] and self.party_slot_to_screen_slot.get(2)==0
+                and self.party_slot_to_screen_slot.get(4)==2):
+            turn_data = turn_data.model_copy(update={'master_skills':[m for m in turn_data.master_skills if m!=swap_action]})
+            swap_action = None
 
         if swap_action and swap_action.swap and len(swap_action.swap) == 2:
             p_out, p_in = swap_action.swap[0], swap_action.swap[1]
             phys_out = self.party_slot_to_screen_slot.get(p_out, p_out)
+            phys_in = self.party_slot_to_screen_slot.get(p_in, p_in)
 
             # 分离需要在换人前释放的原前排从者技能与换人后释放的技能
             has_p_in_skills = any(s.servant == p_in for s in turn_data.skills)
@@ -331,23 +517,24 @@ class SmartEngine:
                     return False
                 s_idx = self.party_slot_to_screen_slot.get(s_act.servant, s_act.servant)
                 t_idx = self.party_slot_to_screen_slot.get(s_act.target, s_act.target) if s_act.target else None
-                if self._is_forbidden_skill(s_idx, s_act.skill, is_final_wave=is_final_wave):
+                if self._is_forbidden_skill(s_idx, s_act.skill, is_final_wave, planned_turn=wave, target_idx=t_idx):
                     if self.current_recommendation and self.current_recommendation.laplace.get("passed"):
                         self.log("[Laplace 停止] 校验方案中的技能被运行规则拦截，停止执行。")
                         return False
                     continue
-                if not self.ctrl.cast_servant_skill(s_idx, s_act.skill, target_idx=t_idx):
+                if not self._cast_planned_action(RecordedAction("skill", s_act.skill, s_idx, t_idx)):
                     return False
 
             # (2) 执行御主换人
-            if not self.is_cancelled():
-                self.log(f"  [御主技能] 换人服技能: 将前排 {phys_out} 号位 与后排 {p_in} 号位从者互换...")
-                if not self.ctrl.cast_master_skill(swap_action.skill, swap=swap_action.swap):
-                    return False
-                # 更新槽位映射：后排 p_in 现在位于屏幕物理槽位 phys_out
-                self.party_slot_to_screen_slot[p_in] = phys_out
-                self.party_slot_to_screen_slot[p_out] = p_in
-                self.log(f"  √ [换人槽位映射] 后排 {p_in} 号位从者已就位至屏幕第 {phys_out} 槽位！")
+            if self.is_cancelled():
+                return False
+            self.log(f"  [御主技能] 换人服技能: 将前排 {phys_out} 号位 与后排 {phys_in} 号位从者互换...")
+            if not self._cast_planned_action(RecordedAction("master", swap_action.skill, swap=(phys_out, phys_in))):
+                return False
+            # 更新槽位映射：后排 p_in 现在位于屏幕物理槽位 phys_out
+            self.party_slot_to_screen_slot[p_in] = phys_out
+            self.party_slot_to_screen_slot[p_out] = phys_in
+            self.log(f"  √ [换人槽位映射] 后排 {p_in} 号位从者已就位至屏幕第 {phys_out} 槽位！")
 
             # (3) 释放换人后的从者技能
             for s_act in post_swap_skills:
@@ -356,12 +543,12 @@ class SmartEngine:
                 # 将 4号位或 2号位准确映射至屏幕物理槽位 (1..3)
                 s_idx = self.party_slot_to_screen_slot.get(s_act.servant, s_act.servant)
                 t_idx = self.party_slot_to_screen_slot.get(s_act.target, s_act.target) if s_act.target else None
-                if self._is_forbidden_skill(s_idx, s_act.skill, is_final_wave=is_final_wave):
+                if self._is_forbidden_skill(s_idx, s_act.skill, is_final_wave, planned_turn=wave, target_idx=t_idx):
                     if self.current_recommendation and self.current_recommendation.laplace.get("passed"):
                         self.log("[Laplace 停止] 校验方案中的技能被运行规则拦截，停止执行。")
                         return False
                     continue
-                if not self.ctrl.cast_servant_skill(s_idx, s_act.skill, target_idx=t_idx):
+                if not self._cast_planned_action(RecordedAction("skill", s_act.skill, s_idx, t_idx)):
                     return False
 
             # (4) 释放非换人的剩余御主技能 (如加攻/宝威)
@@ -370,7 +557,7 @@ class SmartEngine:
                     continue
                 t_idx = self.party_slot_to_screen_slot.get(m_act.target, m_act.target) if m_act.target else 1
                 self.log(f"  [御主技能] 释放第 {m_act.skill} 技能 (目标: {t_idx} 号位)...")
-                if not self.ctrl.cast_master_skill(m_act.skill, target_idx=t_idx):
+                if not self._cast_planned_action(RecordedAction("master", m_act.skill, target=t_idx)):
                     return False
 
         else:
@@ -381,12 +568,12 @@ class SmartEngine:
                         return False
                     s_idx = self.party_slot_to_screen_slot.get(s_act.servant, s_act.servant)
                     t_idx = self.party_slot_to_screen_slot.get(s_act.target, s_act.target) if s_act.target else None
-                    if self._is_forbidden_skill(s_idx, s_act.skill, is_final_wave=is_final_wave):
+                    if self._is_forbidden_skill(s_idx, s_act.skill, is_final_wave, planned_turn=wave, target_idx=t_idx):
                         if self.current_recommendation and self.current_recommendation.laplace.get("passed"):
                             self.log("[Laplace 停止] 校验方案中的技能被运行规则拦截，停止执行。")
                             return False
                         continue
-                    if not self.ctrl.cast_servant_skill(s_idx, s_act.skill, target_idx=t_idx):
+                    if not self._cast_planned_action(RecordedAction("skill", s_act.skill, s_idx, t_idx)):
                         return False
 
             if turn_data.master_skills:
@@ -395,7 +582,7 @@ class SmartEngine:
                         return False
                     t_idx = self.party_slot_to_screen_slot.get(m_act.target, m_act.target) if m_act.target else 1
                     self.log(f"  [御主技能] 释放第 {m_act.skill} 技能 (目标: {t_idx} 号位)...")
-                    if not self.ctrl.cast_master_skill(m_act.skill, target_idx=t_idx):
+                    if not self._cast_planned_action(RecordedAction("master", m_act.skill, target=t_idx)):
                         return False
         return True
 
@@ -419,11 +606,23 @@ class SmartEngine:
 
     def get_current_screen(self, wait_still: bool = False) -> Tuple[GameScreen, Dict[str, Any]]:
         """实机截屏并通过 RapidOCR 进行文字语义感知 (支持 MAA 画面消抖等待)"""
-        if wait_still:
+        handoff = getattr(self, '_battle_screen_handoff', None)
+        self._battle_screen_handoff = None
+        detected = None
+        if (not wait_still and isinstance(handoff, tuple) and len(handoff) == 4
+                and 0 <= time.monotonic() - handoff[0] <= .8
+                and handoff[3] == getattr(self.ctrl, '_last_input_at', None)):
+            _, img, detected, _ = handoff
+        elif wait_still:
             img = self.ctrl.wait_for_still(timeout=1.8, min_still_duration=0.15, diff_threshold=0.012)
         else:
-            img = self.ctrl.screencap(force_fresh=True)
-        screen, conf, details = ScreenDetector.detect(img)
+            img = self.ctrl.screencap(force_fresh=True, require_capture=True)
+        if img.size != (1920, 1080):
+            img = img.resize((1920, 1080))
+        screen, conf, details = detected or ScreenDetector.detect(img, centered_x=self._centered_x)
+        self._last_screen_image = img
+        if screen==GameScreen.MAINTENANCE:
+            raise RuntimeError(details['reason'])
         self.log(f"[OCR 视觉感知] 当前识别界面: 「{screen.value}」 (置信度: {conf:.2f} | 理由: {details.get('reason', '')})")
         return screen, details
 
@@ -475,10 +674,32 @@ class SmartEngine:
         return False
 
     @staticmethod
-    def _has_special_fp_text(texts: List[str]) -> bool:
-        # OCR 可能把“期间限定”和“友情点召唤”拆成两个文本框。
-        joined = "".join(text.replace(" ", "") for text in texts)
-        return any(kw in joined for kw in ("期间限定", "期間限定", "特殊友情", "特别友情", "限定友情", "活动友情", "限时友情"))
+    def _fp_banner(ocr_results: List[Tuple]) -> str:
+        # 常规池左侧说明也会列出所有限时池名。只读中央横幅，不读说明和底栏。
+        title = []
+        subtitle = []
+        for box, text, _ in ocr_results:
+            x = sum(p[0] for p in box) / 4
+            y = sum(p[1] for p in box) / 4
+            if 450 <= x <= 1470 and 160 < y < 700:
+                text = text.replace(" ", "")
+                title.append(text)
+                if 450 < y < 550:
+                    subtitle.append(text)
+        joined = "".join(title)
+        if "友情" not in joined:
+            return ""
+        if any(kw in joined for kw in ("限时", "限時", "期间限定", "期間限定", "特殊友情",
+                                        "特别友情", "限定友情", "活动友情", "复刻", "联动活动", "推荐召唤")):
+            return "限时友情池" + ("：" + " ".join(subtitle) if subtitle else "")
+        return "常规友情池" if "友情点召唤" in title else ""
+
+    @staticmethod
+    def _summon_overview_close(ocr):
+        if (ScreenDetector.find_text_coordinate(ocr, "点击对应横幅", region=(450, 180, 1450, 320))
+                or ScreenDetector.find_text_coordinate(ocr, "关于友情点召唤", region=(500, 135, 1420, 290))):
+            return ScreenDetector.find_text_coordinate(ocr, "关闭", region=(740, 770, 1180, 910))
+        return None
 
     @staticmethod
     def _is_summon_pool(ocr_results: List[Tuple], pool: str) -> bool:
@@ -487,26 +708,89 @@ class SmartEngine:
                 if 160 < sum(p[1] for p in box) / 4 < 900]
         if pool == "story":
             return any(kw in text for text in body for kw in ("剧情召唤", "根据游戏的进度"))
-        # 特殊池也消耗友情点，不能仅凭“消耗友情点”确认常规池。
-        if SmartEngine._has_special_fp_text(body):
-            return False
-        return "友情点召唤" in body
+        return SmartEngine._fp_banner(ocr_results) == "常规友情池"
+
+    def _centered_x(self, base_x: int) -> int:
+        fn = getattr(self.ctrl, "centered_x", None)
+        if callable(fn):
+            val = fn(base_x / 1920.0)
+            if isinstance(val, (int, float)):
+                return int(val)
+        return base_x
+
+    def _find_summon_arrow_pos(self, side: str) -> Optional[Tuple[int, int]]:
+        img = getattr(self, "_last_screen_image", None)
+        if not isinstance(img, Image.Image) or side not in ("left", "right"):
+            return None
+        img = img.convert("RGB")
+        if img.size != (1920, 1080):
+            img = img.resize((1920, 1080))
+        x0, x1 = (0, 320) if side == "left" else (1600, 1920)
+        roi = np.array(img.crop((x0, 440, x1, 640)))
+        mask = (roi[:, :, 0] > 215) & (roi[:, :, 1] > 230) & (roi[:, :, 2] > 235)
+        dilated = cv2.dilate(mask.astype(np.uint8), np.ones((5, 5), np.uint8))
+        _, _, stats, centroids = cv2.connectedComponentsWithStats(dilated, connectivity=8)
+        candidates = []
+        for (_, _, w, h, area), (cx, cy) in zip(stats[1:], centroids[1:]):
+            cy = float(cy) + 440
+            if (35 <= h <= 145 and 18 <= w <= 110 and area >= 300
+                    and h >= w * 1.1 and 475 <= cy <= 605):
+                candidates.append((float(cx) + x0, cy, w, h, area))
+
+        pairs = [(a, b) for a, b in combinations(candidates, 2)
+                 if abs(a[1] - b[1]) <= 15 and 0 < abs(a[0] - b[0]) <= 55
+                 and abs(a[3] - b[3]) <= 20]
+        if pairs:
+            a, b = max(pairs, key=lambda pair: pair[0][4] + pair[1][4])
+            return round((a[0] + b[0]) / 2), round((a[1] + b[1]) / 2)
+        singles = [c for c in candidates if c[3] >= c[2] * 1.25 and c[4] >= 500]
+        if singles:
+            cx, cy, *_ = min(singles, key=lambda c: (abs(c[1] - 540), -c[4]))
+            return round(cx), round(cy)
+        return None
+
+    def _summon_arrow_pos(self, side: str) -> Tuple[int, int]:
+        detected = self._find_summon_arrow_pos(side)
+        if detected is not None:
+            return detected
+        w = getattr(self.ctrl, "width", None)
+        h = getattr(self.ctrl, "height", None)
+        if (all(isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 for n in (w, h))
+                and w / h > 16 / 9 + 0.05):
+            x = max(70, self._centered_x(0)) if side == "left" else min(1850, self._centered_x(1920))
+            return x, 540
+        return (70, 540) if side == "left" else (1850, 540)
 
     def switch_summon_pool(self, pool: str, details: Dict[str, Any], max_attempts: int = 8) -> bool:
         """有限次数切池；每次点击后重新截图核验，异常页面直接停止。"""
         label = "剧情" if pool == "story" else "友情"
         unchanged = 0
+        search_right = False
         for attempt in range(max_attempts):
             if self.is_cancelled():
                 return False
             ocr = details.get("ocr_results", [])
+            close = self._summon_overview_close(ocr)
             if self._is_summon_pool(ocr, pool):
-                return True
+                if not close:
+                    return True
             before = tuple(text for box, text, _ in ocr if 160 < sum(p[1] for p in box) / 4 < 900)
             tab_ocr = ocr if pool == "story" else [item for item in ocr if item[1].replace(" ", "") == "友情点召唤"]
             tab = ScreenDetector.find_text_coordinate(tab_ocr, label, region=(200, 900, 1600, 1080))
-            pos = tab or (70, 540)
-            self.log(f"[切池 {attempt + 1}/{max_attempts}] 寻找【{label}召唤】，点击{'标签' if tab else '左侧箭头'} {pos}")
+            banner = self._fp_banner(ocr)
+            if banner:
+                self.log(f"[卡池识别] {banner}")
+            if pool == "fp" and (self._is_summon_pool(ocr, "story") or banner.startswith("限时友情池")):
+                search_right = True
+            if close:
+                pos, action = close, "召唤一览的关闭按钮"
+            elif search_right:
+                pos, action = self._summon_arrow_pos("right"), "右侧箭头（向右找常规友情池）"
+            elif tab and not 860 <= tab[0] <= 1080:
+                pos, action = tab, "目标标签"
+            else:
+                pos, action = self._summon_arrow_pos("left"), "左侧箭头"
+            self.log(f"[切池 {attempt + 1}/{max_attempts}] 寻找【{label}召唤】，点击{action} {pos}")
             self.ctrl.click(*pos, delay_after=1.8)
             for _ in range(3):
                 if self.is_cancelled():
@@ -522,14 +806,14 @@ class SmartEngine:
                 self.log("[切池失败] 未能确认卡池页面，停止任务。")
                 return False
             ocr = details.get("ocr_results", [])
-            if self._is_summon_pool(ocr, pool):
+            if not self._summon_overview_close(ocr) and self._is_summon_pool(ocr, pool):
                 self.log(f"[切池确认] 已通过新截图确认【{label}召唤】。")
                 return True
             after = tuple(text for box, text, _ in ocr if 160 < sum(p[1] for p in box) / 4 < 900)
             unchanged = unchanged + 1 if before == after else 0
             # 多个期间限定友情池可能有相同 OCR 正文，不能据此认定点击无效。
             # 仍由总尝试次数上限保护，绝不把限定池标记为目标已完成。
-            if unchanged >= 2 and not self._has_special_fp_text(after):
+            if unchanged >= 2 and not self._fp_banner(ocr).startswith("限时友情池"):
                 self.log("[切池失败] 连续两次点击后卡池文字未变化，停止任务。")
                 return False
         self.log(f"[切池失败] 达到 {max_attempts} 次上限，仍未确认【{label}召唤】，停止任务。")
@@ -582,6 +866,39 @@ class SmartEngine:
             self.log(f"[日常选关停止] {error}")
             return None
 
+    def _navigate_bottom_menu(self, screen, details, destination):
+        label = {GameScreen.MAIN_MENU: "终端", GameScreen.SUMMON_SCREEN: "召唤"}[destination]
+        source = screen
+        opened = screen == GameScreen.BOTTOM_MENU
+        selected = False
+        for attempt in range(8):
+            if self.is_cancelled():
+                return False
+            if selected and screen == destination:
+                self.log(f"[日常导航] 已确认进入【{label}】。")
+                return True
+            if screen == GameScreen.BOTTOM_MENU and not selected:
+                pos = details.get("menu_entries", {}).get(label)
+                if pos:
+                    self.log(f"[日常导航] 点击已展开底栏的【{label}】。")
+                    self.ctrl.click(*pos, delay_after=1.0)
+                    selected = True
+            elif screen == source and not opened:
+                pos = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "菜单", (1350, 820, 1920, 1080))
+                if pos:
+                    self.log("[日常导航] 点击右下角【菜单】。")
+                    self.ctrl.click(*pos, delay_after=.6)
+                    opened = True
+            elif screen not in (source, GameScreen.BOTTOM_MENU, GameScreen.UNKNOWN, GameScreen.LOADING):
+                break
+            if attempt == 7:
+                break
+            if screen in (GameScreen.UNKNOWN, GameScreen.LOADING):
+                time.sleep(.6)
+            screen, details = self.get_current_screen()
+        self.log(f"[日常导航停止] 未确认进入【{label}】，最后识别为 {screen.value}。")
+        return False
+
     def run_reactive_daily(
         self,
         options: Optional[Dict[str, Any]] = None,
@@ -609,6 +926,9 @@ class SmartEngine:
 
         cleared_runs = 0
         daily_route_checked = False
+        gate_scrolls = 0
+        expected_page = None
+        wait_frames = 0
 
         def choose_daily(position, ocr):
             nonlocal daily_route_checked, cleared_runs, task_quest_done
@@ -651,6 +971,17 @@ class SmartEngine:
 
             # 核心铁律：每一步操作前，第一件事永远是截屏 OCR 感知当下真实界面
             screen, details = self.get_current_screen()
+            if expected_page is not None:
+                if screen == expected_page:
+                    expected_page = None
+                    wait_frames = 0
+                elif screen in (GameScreen.LOADING, GameScreen.UNKNOWN, GameScreen.MAIN_MENU) and wait_frames < 6:
+                    wait_frames += 1
+                    time.sleep(.6)
+                    continue
+                else:
+                    self.log(f"[日常导航停止] 未确认进入 {expected_page.value}，当前界面 {screen.value}。")
+                    return False
             if (not task_quest_done and not daily_route_checked and screen in
                     (GameScreen.SUPPORT_SELECT, GameScreen.PARTY_CONFIRM, GameScreen.BATTLE_COMBAT,
                      GameScreen.BATTLE_CARD_SELECT, GameScreen.BATTLE_RESULT, GameScreen.CONTINUE_QUEST)):
@@ -669,7 +1000,7 @@ class SmartEngine:
             # ---------------- 场景 2: 达·芬奇工坊 / 礼装选择 / 从者种火详情 / 个人空间 / 商店 (子界面退出) ----------------
             all_text_str = " ".join(details.get("all_texts", []))
             if screen in [GameScreen.DAVINCI_WORKSHOP, GameScreen.CRAFT_ESSENCE_SELECT]:
-                close_pos = details.get("close_coord") or ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭", region=(0, 0, 350, 160)) or (163, 63)
+                close_pos = details.get("close_coord") or ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭", region=(0, 0, 420, 160)) or (self._centered_x(163), 63)
                 self.log(f"当前处于子界面/详情页/个人空间，点击左上角【关闭】({close_pos}) 返回上一层...")
                 self.ctrl.click(close_pos[0], close_pos[1], delay_after=2.0)
                 continue
@@ -689,7 +1020,7 @@ class SmartEngine:
             # ---------------- 场景 4: 礼物盒界面 (GIFT_BOX) ----------------
             if screen == GameScreen.GIFT_BOX:
                 self.log("当前处于【礼物盒界面】，已取消礼物盒任务，点击左上角【关闭】返回大厅...")
-                close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (121, 40)
+                close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (self._centered_x(121), 40)
                 self.ctrl.click(close_btn[0], close_btn[1], delay_after=2.0)
                 continue
 
@@ -705,6 +1036,11 @@ class SmartEngine:
             # ---------------- 场景 5: 召唤卡池界面 (SUMMON_SCREEN) ----------------
             if screen == GameScreen.SUMMON_SCREEN:
                 ocr_results = details.get("ocr_results", [])
+                overview_close = self._summon_overview_close(ocr_results)
+                if overview_close:
+                    self.log("[日常导航] 关闭召唤说明，重新识别当前卡池。")
+                    self.ctrl.click(*overview_close, delay_after=1.0)
+                    continue
 
                 # 1. 优先执行：剧情常驻卡池每日免费一抽
                 if not task_story_summon_done:
@@ -778,7 +1114,7 @@ class SmartEngine:
 
                 # 3. 剧情单抽与友情十连均已处理完毕，安全点击左上角【关闭】返回大厅
                 self.log("卡池召唤任务全部处理完毕，点击左上角【关闭】返回大厅...")
-                close_btn = ScreenDetector.find_text_coordinate(ocr_results, "关闭", region=(0, 0, 300, 150)) or (121, 40)
+                close_btn = ScreenDetector.find_text_coordinate(ocr_results, "关闭", region=(0, 0, 420, 150)) or (self._centered_x(121), 40)
                 self.ctrl.click(close_btn[0], close_btn[1], delay_after=2.0)
                 time.sleep(1.5)
                 continue
@@ -791,7 +1127,7 @@ class SmartEngine:
 
                     # 1. 判断是否处于迦勒底之门大分类列表（顶部大标题为【迦勒底之门】且卡片有【每日任务】）
                     # 严格限定查找区域：必须是屏幕主体区域 (y > 180) 的每日任务卡片，杜绝点击顶部标题 bar (y < 120)
-                    daily_btn = ScreenDetector.find_text_coordinate(ocr_res, "每日任务", region=(1000, 180, 1920, 600))
+                    daily_btn = ScreenDetector.find_text_coordinate(ocr_res, "每日任务", region=(850, 180, 1920, 925))
                     has_gate_title = any("迦勒底之门" in text for box, text, _ in ocr_res if any(p[1] < 120 for p in box))
 
                     if daily_btn and (has_gate_title or any(k in all_text for k in ["强化任务", "幕间物语"])):
@@ -799,6 +1135,15 @@ class SmartEngine:
                         self.ctrl.click(daily_btn[0], daily_btn[1], delay_after=2.5)
                         self.gate_swipe_count = 0
                         self.gate_bottom_confirm_count = 0
+                        continue
+
+                    if has_gate_title and any(label in all_text for label in
+                                              ("进阶关卡", "幕间物语", "强化任务", "体验关卡", "魔术礼装任务")):
+                        if gate_scrolls >= 8:
+                            self.log("[日常导航停止] 大类列表回顶后未找到每日任务。")
+                            return False
+                        gate_scrolls += 1
+                        self.ctrl.swipe(1450, 320, 1450, 835, duration_ms=380)
                         continue
 
                     # 2. 已在每日任务具体关卡列表内，根据用户指定的 target_quest 精准匹配目标关卡
@@ -842,6 +1187,8 @@ class SmartEngine:
                             # 若已连续 2 次确认无法继续下滑（物理触底），立即在底部做最终扫描
                             if self.gate_bottom_confirm_count >= 2:
                                 self.log("检测到列表已彻底滑至物理最底部且无法继续下滑，正在执行底部最终扫描...")
+                                if isinstance(post_swipe_img, Image.Image) and post_swipe_img.size != (1920, 1080):
+                                    post_swipe_img = post_swipe_img.resize((1920, 1080))
                                 bottom_ocr = ScreenDetector.run_ocr(post_swipe_img)
                                 bottom_pos = ScreenDetector.find_target_quest_coordinate(bottom_ocr, target_quest=target_quest)
                                 if bottom_pos:
@@ -861,7 +1208,7 @@ class SmartEngine:
                             self.gate_bottom_confirm_count = 0
                 else:
                     self.log("日常副本场次已打满，点击左上角【关闭】返回大厅...")
-                    close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (163, 63)
+                    close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (self._centered_x(163), 63)
                     self.ctrl.click(close_btn[0], close_btn[1], delay_after=2.0)
                 continue
 
@@ -879,8 +1226,8 @@ class SmartEngine:
                         return False
                     self.ctrl.click(sup_pos[0], sup_pos[1], delay_after=2.5)
                 else:
-                    self.log("打本任务已完成，在助战选择界面点击左上角【关闭】(121, 40) 返回副本列表/大厅...")
-                    close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (121, 40)
+                    self.log("打本任务已完成，在助战选择界面点击左上角【关闭】返回副本列表/大厅...")
+                    close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (self._centered_x(121), 40)
                     self.ctrl.click(close_btn[0], close_btn[1], delay_after=2.0)
                 continue
 
@@ -907,13 +1254,23 @@ class SmartEngine:
                             return False
                         fresh_img = self.ctrl.wait_for_still(timeout=2.0, min_still_duration=0.2, diff_threshold=0.012)
 
+                    elif self.current_recommendation and not self.party_assembler.verify_required_mystic_code(
+                            fresh_img, self.current_recommendation, self.ctrl.cancel_event):
+                        self.active_strategy = None
+                        return False
+
                     if not self._ensure_craft_essences():
                         return False
                     fresh_img = self.ctrl.screencap(force_fresh=True)
-                    fresh_ocr = ScreenDetector.run_ocr(fresh_img)
+                    fresh_norm = fresh_img
+                    if isinstance(fresh_img, Image.Image) and fresh_img.size != (1920, 1080):
+                        fresh_norm = fresh_img.resize((1920, 1080))
+                    fresh_ocr = ScreenDetector.run_ocr(fresh_norm)
+                    stage = to_stage_image(fresh_img) if isinstance(fresh_img, Image.Image) else fresh_img
+                    stage_ocr = fresh_ocr if stage is fresh_norm else ScreenDetector.run_ocr(stage)
 
                     # 识别前排 1-3 号位从者阵容与 3T 策略
-                    party, strategy, party_logs = self.detector.identify_party_from_screen(fresh_ocr)
+                    party, strategy, party_logs = self.detector.identify_party_from_screen(stage_ocr)
                     for plog in party_logs:
                         self.log(f"  {plog}")
 
@@ -935,8 +1292,8 @@ class SmartEngine:
                     else:
                         self.log("√ 编队识别完成！未匹配到专用 3T 预设，将采用常规选卡模式出击。")
 
-                    start_pos = ScreenDetector.find_text_coordinate(fresh_ocr, "开始任务", region=(1400, 800, 1920, 1080)) or \
-                                ScreenDetector.find_text_coordinate(fresh_ocr, "开始", region=(1400, 800, 1920, 1080)) or \
+                    start_pos = ScreenDetector.find_text_coordinate(fresh_ocr, "开始任务", region=(1250, 800, 1920, 1080)) or \
+                                ScreenDetector.find_text_coordinate(fresh_ocr, "开始", region=(1250, 800, 1920, 1080)) or \
                                 details.get("start_coord") or (1750, 940)
 
                     self.log(f"[出击确认] 编队识别就绪，闭环点击右下角金色【开始任务】按钮: {start_pos}...")
@@ -947,8 +1304,8 @@ class SmartEngine:
 
                     self.ctrl.click_and_verify(start_pos[0], start_pos[1], verify_fn=_has_left_party, timeout=3.5, interval=0.8, max_retries=2)
                 else:
-                    self.log("日常副本场次已打满，点击左上角【返回】(121, 40) 退出编队界面...")
-                    back_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "返回") or (121, 40)
+                    self.log("日常副本场次已打满，点击左上角【返回】退出编队界面...")
+                    back_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "返回") or (self._centered_x(121), 40)
                     self.ctrl.click(back_btn[0], back_btn[1], delay_after=2.0)
                 continue
 
@@ -969,6 +1326,11 @@ class SmartEngine:
                 if type(detected_wave) is not int or not 1 <= detected_wave <= 3:
                     self.log("[战斗等待] 未确认当前波次，不默认第一波或执行技能。")
                     time.sleep(0.5)
+                    continue
+                if (self.current_recommendation and self.current_recommendation.laplace.get("passed")
+                        and type(details.get("turn")) is not int):
+                    self.log("[战斗等待] 已验证方案需读清当前回合后再执行。")
+                    time.sleep(.5)
                     continue
                 detected_turn = details.get("turn") or self.current_combat_turn
                 np_map = details.get("np_percentages") or {}
@@ -1016,23 +1378,18 @@ class SmartEngine:
                     return False
 
                 self.current_combat_turn = detected_turn + 1
-                self._wait_after_attack(max_wait=25.0)
+                if self._wait_after_attack(max_wait=85.0, previous=(wave, detected_turn)) is False:
+                    return False
                 continue
 
             # ---------------- 场景 10.5: 选卡阶段误入/恢复 (BATTLE_CARD_SELECT) ----------------
             if screen == GameScreen.BATTLE_CARD_SELECT:
-                if self.current_recommendation and self.current_recommendation.laplace.get("passed"):
-                    self.log("[Laplace 停止] 意外停留在选卡页面，无法确认本回合操作，不按默认1号位补点。")
-                    return False
-                self.battle_result_counted = False
-                self.result_stall_count = 0
-                preferred_color = "Arts"
-                if self.current_recommendation and self.current_recommendation.direction in ["Arts", "Buster", "Quick"]:
-                    preferred_color = self.current_recommendation.direction
-                self.log("当前处于战斗选卡托盘展开状态，直接激活主核宝具并优选同色指令卡...")
-                self.ctrl.select_attack_and_np(np_servant_idx=1, preferred_color=preferred_color, allow_support_np=False)
-                self._wait_after_attack(max_wait=25.0)
-                continue
+                self.log("[选卡停止] 未确认本回合的出牌进度，保留现场。")
+                return False
+
+            if screen == GameScreen.BATTLE_DEFEAT:
+                self.log("[战斗停止] 当前战斗失败，保留续关界面。")
+                return False
 
             # ---------------- 场景 11: 战利品结算面板 (BATTLE_RESULT) ----------------
             if screen == GameScreen.BATTLE_RESULT:
@@ -1043,6 +1400,7 @@ class SmartEngine:
                 if not self.battle_result_counted:
                     self.battle_result_counted = True
                     cleared_runs += 1
+                    battle_cleared()
                     self.daily_progress["quest_clears"] = cleared_runs
                     self.log(f"√ 战斗胜利进入结算！已完成第 {cleared_runs}/{repeat_runs} 场。")
                     self.current_combat_turn = 1
@@ -1064,7 +1422,7 @@ class SmartEngine:
 
                 # 严禁点击 (450, 900) 等战利品掉落图标网格区域！
                 # 仅单步点击右下角【下一步】按钮安全区 (1685, 1005)，避开上方 y < 920 的所有掉落物图标
-                next_pos = ScreenDetector.find_text_coordinate(ocr_res, "下一步", region=(1400, 900, 1920, 1080))
+                next_pos = ScreenDetector.find_text_coordinate(ocr_res, "下一步", region=(1250, 900, 1920, 1080))
                 if next_pos:
                     self.log(f"当前处于战利品结算界面，单步点击右下角【下一步】: {next_pos}...")
                     pre_img = self.ctrl.screencap(force_fresh=False)
@@ -1080,6 +1438,8 @@ class SmartEngine:
                 if diff < 0.010:
                     self.result_stall_count += 1
                     if self.result_stall_count >= 2:
+                        if isinstance(post_img, Image.Image) and post_img.size != (1920, 1080):
+                            post_img = post_img.resize((1920, 1080))
                         post_ocr = ScreenDetector.run_ocr(post_img)
                         fallback_close = (
                             ScreenDetector.find_text_coordinate(post_ocr, "关闭")
@@ -1100,6 +1460,7 @@ class SmartEngine:
                 if not self.battle_result_counted:
                     self.battle_result_counted = True
                     cleared_runs += 1
+                    battle_cleared()
                     self.daily_progress["quest_clears"] = cleared_runs
                     self.log(f"√ 已成功通关第 {cleared_runs}/{repeat_runs} 场！")
                     self.current_combat_turn = 1
@@ -1133,7 +1494,7 @@ class SmartEngine:
                 else:
                     close_cont = (
                         ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(300, 650, 960, 980))
-                        or (640, 830)
+                        or (self._centered_x(640), 830)
                     )
                     self.log(f"已打满目标场次 ({cleared_runs}/{repeat_runs})，精准点击【关闭】({close_cont}) 退出连续出击...")
                     self.ctrl.click(close_cont[0], close_cont[1], delay_after=2.0)
@@ -1151,8 +1512,24 @@ class SmartEngine:
                     self.log("√ 御主任务日常绿方块已领取完毕，点击左上角【关闭】返回大厅...")
                 else:
                     self.log("御主任务已处理完毕，点击左上角【关闭】返回大厅...")
-                close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (121, 37)
+                close_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭") or (self._centered_x(121), 37)
                 self.ctrl.click(close_btn[0], close_btn[1], delay_after=2.0)
+                continue
+
+            if screen == GameScreen.MENU_SECTION and not ScreenDetector.find_text_coordinate(
+                    details.get("ocr_results", []), "菜单", (1350, 820, 1920, 1080)):
+                # 部分首页隐藏菜单。只点本页已确认的左上关闭，并检查离开结果。
+                self.ctrl.click(*details["close_coord"], delay_after=1.2)
+                if self.get_current_screen()[0] == GameScreen.MENU_SECTION:
+                    self.log("[日常导航停止] 未确认已离开功能首页。")
+                    return False
+                continue
+
+            if screen in (GameScreen.REGIONAL_MAP, GameScreen.MAIN_RECORD, GameScreen.ORDEAL_SELECT,
+                          GameScreen.BOTTOM_MENU, GameScreen.MENU_SECTION):
+                destination = GameScreen.MAIN_MENU if task_story_summon_done and task_fp_done else GameScreen.SUMMON_SCREEN
+                if not self._navigate_bottom_menu(screen, details, destination):
+                    return False
                 continue
 
             # ---------------- 场景 14: 大厅主界面 (MAIN_MENU 调度中枢) ----------------
@@ -1165,30 +1542,32 @@ class SmartEngine:
                 # 按优先级逐一调度进入未完成的子界面：
                 # 1. 剧情常驻单抽或友情十连未完成 -> 统一调度进入【召唤】界面
                 if not task_story_summon_done or not task_fp_done:
-                    menu_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "菜单", region=(1500, 850, 1920, 1080)) or (1780, 1020)
-                    self.log(f"【任务调度】当前在大厅，下一步：每日卡池召唤，点击菜单展开 ({menu_btn})...")
-                    self.ctrl.click(menu_btn[0], menu_btn[1], delay_after=1.5)
-
-                    # 从展开的抽屉底栏精准点击【召唤】入口 (960, 960)
-                    self.log("点击展开底栏【召唤】入口 (960, 960)...")
-                    self.ctrl.click(960, 960, delay_after=3.0)
+                    if not self._navigate_bottom_menu(screen, details, GameScreen.SUMMON_SCREEN):
+                        return False
                     continue
 
                 if not task_quest_done:
                     # 检查大厅当前横幅是否能看到【迦勒底之门】
-                    gate_pos = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "迦勒底之门")
+                    gate_pos = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "迦勒底之门", (820, 100, 1920, 1020))
                     if not gate_pos:
-                        self.log("大厅横幅未露出【迦勒底之门】，正在向下拉动横幅列表...")
-                        self.ctrl.swipe(1400, 250, 1400, 800, duration_ms=500)
-                        time.sleep(1.5)
-                        gate_pos = (1400, 300)
+                        if gate_scrolls >= 6:
+                            self.log("[日常导航停止] 滚动大厅后仍未找到【迦勒底之门】。")
+                            return False
+                        gate_scrolls += 1
+                        self.log("大厅未显示【迦勒底之门】，滚动后重新识别。")
+                        self.ctrl.swipe(1400, 235, 1400, 840, duration_ms=230)
+                        time.sleep(.7)
+                        continue
+                    gate_scrolls = 0
                     self.log(f"【任务调度】当前在大厅，下一步：日常打本 ({cleared_runs}/{repeat_runs})，点击【迦勒底之门】({gate_pos})...")
                     self.ctrl.click(gate_pos[0], gate_pos[1], delay_after=2.5)
+                    expected_page = GameScreen.CHALDEA_GATE
                     continue
 
                 if not task_reward_done:
                     self.log("【任务调度】当前在大厅，下一步：领取御主任务奖励，点击任务本子 (810, 920)...")
                     self.ctrl.click(810, 920, delay_after=2.5)
+                    expected_page = GameScreen.MASTER_MISSIONS
                     continue
 
             # ---------------- 未知/过渡画面兜底 ----------------
@@ -1226,6 +1605,11 @@ class SmartEngine:
             if self.is_cancelled():
                 return False
             screen, details = self.get_current_screen()
+            if screen == GameScreen.MENU_SECTION:
+                self.ctrl.click(*details["close_coord"], delay_after=1.2)
+                continue
+            if screen == GameScreen.BOTTOM_MENU:
+                return self._navigate_bottom_menu(screen, details, GameScreen.MAIN_MENU)
             if screen == GameScreen.MAIN_MENU:
                 self.log("√ 已确认处于终端大厅主界面 (MAIN_MENU)")
                 return True
@@ -1240,7 +1624,7 @@ class SmartEngine:
                     self.log(f"  [大厅导航] 检测到好友申请界面，点击【不申请】({reject_friend})...")
                     self.ctrl.click(reject_friend[0], reject_friend[1], delay_after=1.5)
                     continue
-                next_pos = ScreenDetector.find_text_coordinate(ocr_res, "下一步", region=(1400, 900, 1920, 1080))
+                next_pos = ScreenDetector.find_text_coordinate(ocr_res, "下一步", region=(1250, 900, 1920, 1080))
                 if next_pos:
                     self.log(f"  [大厅导航] 处于战利品结算界面，点击右下角金色【下一步】: {next_pos}...")
                     self.ctrl.click(next_pos[0], next_pos[1], delay_after=1.5)
@@ -1250,7 +1634,7 @@ class SmartEngine:
                 continue
 
             if screen == GameScreen.CONTINUE_QUEST:
-                close_cont = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(300, 650, 960, 980)) or (640, 830)
+                close_cont = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(300, 650, 960, 980)) or (self._centered_x(640), 830)
                 self.log(f"  [大厅导航] 检测到连续出击弹窗，点击【关闭】退出连续出击: {close_cont}...")
                 self.ctrl.click(close_cont[0], close_cont[1], delay_after=2.0)
                 continue
@@ -1269,27 +1653,27 @@ class SmartEngine:
             # 2. 章节大地图 (REGIONAL_MAP)
             if screen == GameScreen.REGIONAL_MAP or "管理室" in joined or any(k in joined for k in ["特异点", "燃烧污染都市", "邪龙百年战争"]):
                 # 检查是否有关卡抽屉展开 (左上角有'关闭')
-                top_close = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(0, 0, 350, 160))
+                top_close = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(0, 0, 420, 160))
                 if top_close:
                     self.log(f"  [大厅导航] 当前处于关卡抽屉展开状态，点击关闭抽屉: {top_close}...")
                     self.ctrl.click(top_close[0], top_close[1], delay_after=1.8)
                     continue
-                exit_pos = ScreenDetector.find_text_coordinate(ocr_res, "管理室", region=(0, 0, 350, 160)) or (164, 62)
+                exit_pos = ScreenDetector.find_text_coordinate(ocr_res, "管理室", region=(0, 0, 420, 160)) or (self._centered_x(164), 62)
                 self.log(f"  [大厅导航] 当前处于章节大地图，点击左上角【管理室】({exit_pos}) 返回...")
                 self.ctrl.click(exit_pos[0], exit_pos[1], delay_after=2.5)
                 continue
 
             # 3. 主线记录 (MAIN_RECORD)
             if screen == GameScreen.MAIN_RECORD or "主线记录" in joined:
-                close_pos = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(0, 0, 350, 160)) or (163, 63)
+                close_pos = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(0, 0, 420, 160)) or (self._centered_x(163), 63)
                 self.log(f"  [大厅导航] 当前处于主线记录列表，点击左上角【关闭】({close_pos}) 返回大厅...")
                 self.ctrl.click(close_pos[0], close_pos[1], delay_after=2.0)
                 continue
 
             # 4. 其他具备左上角关闭/返回按键的子界面 (御主任务、礼物盒、迦勒底之门、召唤、工坊等)
-            top_back = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(0, 0, 350, 160)) or \
+            top_back = ScreenDetector.find_text_coordinate(ocr_res, "关闭", region=(0, 0, 420, 160)) or \
                        ScreenDetector.find_text_coordinate(ocr_res, "返回", region=(0, 0, 350, 160)) or \
-                       (163, 63)
+                       (self._centered_x(163), 63)
             self.log(f"  [大厅导航] 当前处于子界面 ({screen.value})，点击左上角返回按键: {top_back}...")
             self.ctrl.click(top_back[0], top_back[1], delay_after=2.0)
 
@@ -1449,27 +1833,27 @@ class SmartEngine:
     def _named_free_quest_card(self, ocr, quest_name, *, check_ap=True):
         import re
         import unicodedata
+        from src.strategy.first_clear_progress import quest_title_rows
         rec = self.current_recommendation
         expected_ap = rec.laplace.get("quest_ap") if rec else None
         if check_ap and type(expected_ap) is not int:
             return None
         clean = lambda text: re.sub(r"\s+", "", unicodedata.normalize('NFKC',text))
-        target = clean(quest_name)
-        for box, text, _ in ocr:
-            x, y = sum(p[0] for p in box)/4, sum(p[1] for p in box)/4
-            if not (850 <= x <= 1850 and 150 <= y <= 800 and target in clean(text)):
-                continue
-            row = [(clean(t), sum(p[1] for p in b)/4) for b,t,_ in ocr
-                   if 1100 <= sum(p[0] for p in b)/4 <= 1840
-                   and y-10 <= sum(p[1] for p in b)/4 <= y+160]
-            aps = [int(m[1]) for t, _ in row if (m := re.fullmatch(r"AP(\d+)",t,re.I))]
-            labels = self._free_quest_label_rows(ocr)
-            if len(aps) == 1 and (not check_ap or aps == [expected_ap]) and any(y-40 <= label_y <= y+180 for label_y in labels):
-                return (1450, int(y))
+        titles = quest_title_rows(ocr, quest_name)
+        if len(titles) != 1:
+            return None
+        y = titles[0]
+        row = [clean(t) for b,t,_ in ocr
+               if 1100 <= sum(p[0] for p in b)/4 <= 1840
+               and y-10 <= sum(p[1] for p in b)/4 <= y+160]
+        aps = [int(m[1]) for t in row if (m := re.fullmatch(r"AP(\d+)",t,re.I))]
+        labels = self._free_quest_label_rows(ocr)
+        if len(aps) == 1 and (not check_ap or aps == [expected_ap]) and any(y-40 <= label_y <= y+180 for label_y in labels):
+            return (1450, int(y))
         return None
 
     @staticmethod
-    def _support_quest_level_matches(ocr, expected):
+    def _support_quest_levels(ocr):
         import re
         levels = []
         for box,text,_ in ocr:
@@ -1477,7 +1861,11 @@ class SmartEngine:
             match = re.search(r"(?:等级|Lv\.?)(\d+)",re.sub(r"\s+","",text),re.I)
             if match and 260 <= x <= 450 and 40 <= y <= 140:
                 levels.append(int(match[1]))
-        return levels == [expected]
+        return levels
+
+    @staticmethod
+    def _support_quest_level_matches(ocr, expected):
+        return SmartEngine._support_quest_levels(ocr) == [expected]
 
     def navigate_to_free_quest(
         self,
@@ -1510,7 +1898,9 @@ class SmartEngine:
         spot_short = spot_name.split("(")[0].strip()
         selected_target_card = False
         opened_target_spot = False
+        record_scroll_up = False
         drawer_scans = 0
+        self._inspected_quest_frame = None
 
         for step in range(max_steps):
             if self.is_cancelled():
@@ -1522,6 +1912,13 @@ class SmartEngine:
             all_texts = details.get("all_texts", [])
             joined = " ".join(all_texts)
 
+            if screen == GameScreen.INVENTORY_FULL:
+                self.log("[出击阻断] 持有数已满，保留弹窗以便整理后继续。")
+                return False
+            if screen == GameScreen.MENU_SECTION:
+                if not self.navigate_to_main_menu():
+                    return False
+                continue
             if event and screen == GameScreen.MAIN_MENU:
                 if not event.enter(ocr_results):
                     return False
@@ -1573,6 +1970,9 @@ class SmartEngine:
 
             q_pos = None
             if is_map_matched:
+                from src.strategy.first_clear_progress import refine_quest_titles
+                ocr_results = refine_quest_titles(getattr(self, '_last_screen_image', None),
+                                                  ocr_results, [quest_name])
                 if event:
                     from src.strategy.first_clear_progress import quest_title_rows
                     rows = quest_title_rows(ocr_results,quest_name)
@@ -1592,6 +1992,9 @@ class SmartEngine:
             if q_pos:
                 if inspect_only:
                     self.log(f'√ [关卡卡片核对] 已展开目标【{quest_name}】，保留卡片读取实机阶段。')
+                    image=getattr(self,'_last_screen_image',None)
+                    if isinstance(image,Image.Image):
+                        self._inspected_quest_frame=(quest_key,image,ocr_results)
                     return True
                 self.log(f"  √ [关卡卡片] 发现展开的目标自由关卡卡片，点击进入助战选择 ({q_pos})...")
                 self.ctrl.click(q_pos[0], q_pos[1], delay_after=2.5)
@@ -1609,9 +2012,9 @@ class SmartEngine:
             if screen in [GameScreen.POPUP_DIALOG, GameScreen.ANNOUNCEMENT, GameScreen.CRAFT_ESSENCE_SELECT]:
                 close_pos = (
                     details.get("close_coord")
-                    or ScreenDetector.find_text_coordinate(ocr_results, "关闭", region=(0, 0, 350, 160))
+                    or ScreenDetector.find_text_coordinate(ocr_results, "关闭", region=(0, 0, 420, 160))
                     or ScreenDetector.find_text_coordinate(ocr_results, "关闭")
-                    or (163, 63)
+                    or (self._centered_x(163), 63)
                 )
                 self.log(f"  [导航排障] 检测到阻断弹窗/礼装详情遮罩，点击【关闭】({close_pos})...")
                 self.ctrl.click(close_pos[0], close_pos[1], delay_after=1.8)
@@ -1632,7 +2035,7 @@ class SmartEngine:
                 # 检查当前大地图是否与目标章节一致
                 if not self.is_target_map(current_map_short, current_canonical, war_name):
                     opened_target_spot = False
-                    exit_pos = details.get("exit_to_manager_coord") or ScreenDetector.find_text_coordinate(ocr_results, "管理室", region=(0, 0, 350, 150)) or (164, 62)
+                    exit_pos = details.get("exit_to_manager_coord") or ScreenDetector.find_text_coordinate(ocr_results, "管理室", region=(0, 0, 350, 150)) or (self._centered_x(164), 62)
                     self.log(f"  [地图重定向] 当前处于【{current_canonical}】，与目标章节【{war_name}】不符！点击【管理室】({exit_pos}) 返回重选...")
                     self.ctrl.click(exit_pos[0], exit_pos[1], delay_after=3.0)
                     continue
@@ -1654,11 +2057,11 @@ class SmartEngine:
                     opened_target_spot = False
                     continue
                 spot_pos = None
-                for box, text, _ in ocr_results:
+                for box, text, score in ocr_results:
                     xs = [p[0] for p in box]; ys = [p[1] for p in box]
                     cx, cy = int(sum(xs) / 4), int(sum(ys) / 4)
                     # 严格限定在地图地标交互区 (130 <= cy <= 900)，杜绝命中顶部章节标题横幅 (cy < 130) 与底部菜单栏 (cy > 900)
-                    if not (80 <= cx <= 1840 and 130 <= cy <= 900):
+                    if float(score)<.55 or not (80 <= cx <= 1840 and 130 <= cy <= 900):
                         continue
                     # 严格排除大地图顶部章节横幅艺术字文字，避免将特异点/章节名称误认为关卡地标
                     if any(kw in text for kw in ["特异点", "百年战争", "污染都市", "Lostbelt", "异闻带", "主线", "管理室", "A.D."]):
@@ -1666,6 +2069,14 @@ class SmartEngine:
                     if self._spot_matches(spot_short, text):
                         spot_pos = (cx, cy)
                         break
+
+                key = quest_key or (self.current_recommendation.target_quest_id if self.current_recommendation else None)
+                if spot_pos is None and map_navigator:
+                    try:
+                        spot_pos=map_navigator.locate(ocr_results,key,getattr(self,'_last_screen_image',None))
+                    except Exception as exc:
+                        self.log(f'[章节识别停止] 无法核对目标地点：{exc}')
+                        return False
 
                 if spot_pos:
                     if event and spot_short=='第二仓储库':
@@ -1687,9 +2098,9 @@ class SmartEngine:
                         continue
 
                 if map_navigator:
-                    key = quest_key or (self.current_recommendation.target_quest_id if self.current_recommendation else None)
                     try:
-                        map_navigator.pan(ocr_results,key)
+                        if map_navigator.pan(ocr_results,key) is False:
+                            return False
                     except Exception as exc:
                         self.log(f"[章节导航停止] 无法核对地图坐标资料：{exc}")
                         return False
@@ -1734,8 +2145,12 @@ class SmartEngine:
                     self.ctrl.click(war_pos[0], war_pos[1], delay_after=3.0)
                     continue
                 else:
-                    self.log(f"  [列表滚动] 目标特异点尚未进入视野，向下滑动主线记录列表...")
-                    self.ctrl.swipe(1400, 800, 1400, 300, duration_ms=400)
+                    if any("特异点F" in text.replace(" ", "") or "燃烧污染都市" in text
+                           for _, text, _ in ocr_results):
+                        record_scroll_up = True
+                    start, end = (360, 740) if record_scroll_up else (740, 360)
+                    self.log("  [列表滚动] 继续查找目标特异点。")
+                    self.ctrl.swipe(1400, start, 1400, end, duration_ms=540)
                     time.sleep(1.8)
                     continue
 
@@ -1790,10 +2205,10 @@ class SmartEngine:
         return any(target in re.sub(r"[^\w]", "", text) and sum(p[1] for p in box) / 4 < 420
                    for box, text, _ in details.get("ocr_results", []))
 
-    def run_quest(self, plan: Any, cancel_event: Optional[Any] = None) -> bool:
+    def run_quest(self, plan: Any, cancel_event: Optional[Any] = None, *, prepared: bool = False) -> bool:
         """通用单关入口；完成模拟、身份及装备核验后才允许出击。"""
         from src.strategy.quest_battle import QuestBattleExecutor
-        return QuestBattleExecutor(self).run(plan, cancel_event)
+        return QuestBattleExecutor(self).run(plan, cancel_event, prepared=prepared)
 
     def run_reactive_weekly_plan(self, plan: Any, cancel_event: Optional[Any] = None) -> bool:
         """兼容日常/周常旧入口，所有单站共用同一执行器。"""

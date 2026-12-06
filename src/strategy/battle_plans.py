@@ -40,7 +40,7 @@ class TurnDirective(BaseModel):
     skills: List[SkillAction] = Field(default_factory=list)
     master_skills: List[MasterSkillAction] = Field(default_factory=list)
     np_servant: Optional[int] = 1
-    attack_mode: Literal["np", "facecards"] = "np"
+    attack_mode: Literal["np", "facecards", "charge_wait"] = "np"
 
 
 class TeamStrategy(BaseModel):
@@ -50,6 +50,17 @@ class TeamStrategy(BaseModel):
     required_min_np_charge: int = 0
     mystic_code_id: Optional[int] = None
     turns: Dict[int, TurnDirective] = Field(default_factory=dict)
+
+
+def uses_chen_gong_substitute(strategy,waves):
+    first,final=strategy.turns.get(1),strategy.turns.get(2)
+    return (waves==2 and first is not None and final is not None
+            and first.attack_mode=='np' and first.np_servant==1
+            and not any(m.swap for m in first.master_skills)
+            and [m.swap for m in final.master_skills if m.swap]==[[2,4]]
+            and not any(a.servant==2 or a.target==2 for a in final.skills)
+            and not any(m.target==2 for m in final.master_skills)
+            and final.np_servant!=2)
 
 
 class BattlePlanManager:
@@ -161,7 +172,9 @@ class BattlePlanManager:
                 steps.append(f"从者 {s_act.servant} 号位 释放第 {s_act.skill} 技能")
 
         # 3. 释放宝具与垫卡
-        if turn_data.attack_mode == "facecards":
+        if turn_data.attack_mode == "charge_wait":
+            steps.append("普通攻击等待技能冷却，模拟按零伤害、零指令卡回收计算")
+        elif turn_data.attack_mode == "facecards":
             steps.append("点击 Attack -> 选择三张普通指令卡（已校验任意发牌，无需暴击）")
         else:
             steps.append(f"点击 Attack 按钮 -> 释放 {turn_data.np_servant} 号位从者宝具 -> 选取 2 张垫卡")

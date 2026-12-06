@@ -166,10 +166,13 @@ class TestChapterNavigation(unittest.TestCase):
                 nav.pan([word(anchor['name'],600,400)],'target')
             e.ctrl.click.assert_not_called();e.ctrl.swipe.assert_called_once()
             x,y,ex,ey=e.ctrl.swipe.call_args.args
-            if target['x'] != anchor['x']:
-                self.assertLess((ex-x)*(target['x']-anchor['x']),0)
-            if target['y'] != anchor['y']:
-                self.assertLess((ey-y)*(target['y']-anchor['y']),0)
+            px,py=600+2*(target['x']-anchor['x']),400+2*(target['y']-anchor['y'])
+            if 180<px<1740 and 205<py<800:
+                # 已在视野的估计位置只能小幅露出文字，不能继续按世界坐标差大幅拖离。
+                self.assertEqual(ex,x);self.assertLessEqual(abs(ey-y),120)
+            else:
+                if px!=960:self.assertLess((ex-x)*(px-960),0)
+                if py!=520:self.assertLess((ey-y)*(py-520),0)
 
     def test_new_catalog_and_first_clear_scopes_share_navigation_guards(self):
         bindings={str(wid):binding(wid) for wid in CHAPTERS}

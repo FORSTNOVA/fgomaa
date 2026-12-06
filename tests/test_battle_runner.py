@@ -32,7 +32,7 @@ class TestBattleRunner(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.parser = SimpleNamespace(servants={1:object()})
         self.devices = MagicMock(adb_path='adb')
-        self.devices.get_connected_devices.return_value = [SimpleNamespace(serial='target')]
+        self.devices.select_device.return_value = SimpleNamespace(serial='target')
         self.engine = MagicMock(last_quest_clears=0, current_recommendation=None)
         self.recommendation = MagicMock(laplace={'passed':True, 'quest_ap':5}, target_quest_id='test_quest')
         self.recommendation.model_dump.return_value = {'slot1_dps':'owned', 'laplace':{'passed':True}}
@@ -75,7 +75,7 @@ class TestBattleRunner(unittest.TestCase):
         result = self.run_battle({'refill_apple':'gold', 'max_apples':1}, auto=False)
         self.assertTrue(result.success); self.assertEqual(result.status, 'preview_passed')
         self.assertEqual((result.confirmed_clears, result.estimated_ap_spent, result.apples_committed), (0,0,0))
-        self.devices.get_connected_devices.assert_not_called(); self.controller.assert_not_called()
+        self.devices.select_device.assert_not_called(); self.controller.assert_not_called()
         self.inspect.assert_not_called(); self.battle_mock.assert_not_called()
         saved = json.loads((Path(result.artifacts_dir)/'report.json').read_text(encoding='utf-8'))
         self.assertTrue(saved['stations'][0]['recommendation']['laplace']['passed'])
@@ -84,7 +84,7 @@ class TestBattleRunner(unittest.TestCase):
         self.prepare_mock.side_effect = lambda _:False
         result = self.run_battle()
         self.assertEqual(result.status, 'failed'); self.controller.assert_not_called()
-        self.devices.get_connected_devices.assert_not_called(); self.battle_mock.assert_not_called()
+        self.devices.select_device.assert_not_called(); self.battle_mock.assert_not_called()
 
     def test_actual_discount_and_battle_limit_count_confirmed_results(self):
         self.inspect.return_value = observation(cost=2)
@@ -223,7 +223,7 @@ class TestBattleRunner(unittest.TestCase):
         self.assertEqual(result.status,'cancelled'); self.controller.assert_not_called()
 
     def test_ambiguous_device_stops_before_controller(self):
-        self.devices.get_connected_devices.return_value = [SimpleNamespace(serial='other')]
+        self.devices.select_device.side_effect = RuntimeError('所选设备不在线')
         result = self.run_battle()
         self.assertEqual(result.status,'failed'); self.controller.assert_not_called()
 
@@ -237,6 +237,22 @@ class TestBattleRunner(unittest.TestCase):
 
 
 class TestBattleCatalogAndOptions(unittest.TestCase):
+    def test_jp_grand_duel_catalog_is_simulation_only(self):
+        base = dict(id=94151210, phase=1, war='冠位', war_id=8401, spot='', name='認定戦',
+                    kind='event', source='atlas', after_clear='close', ap=5, consume_type='apAndItem')
+        entries = {name:{**base, **changes} for name, changes in (
+            ('duo', {}), ('six', {'consume_type':'ap'}), ('other', {'war_id':1}),
+            ('invalid', {'phase':-1}), ('item', {'consume_type':'item'}),
+            ('daily', {'kind':'daily','consume_type':'ap','after_clear':'repeatLast'}))}
+        with patch('src.workflows.battle_runner.quest_bindings', return_value=entries):
+            rows = simulation_catalog(SimpleNamespace(region='JP', servants={1:object()}))
+        self.assertEqual([row['quest_id'] for row in rows], ['duo','six','daily'])
+        for row in rows:
+            self.assertTrue(row['simulation_supported'])
+            self.assertFalse(row['supported'])
+            self.assertFalse(row['navigation_supported'])
+            self.assertEqual(row['ap_per_run'], 5)
+
     def test_shared_resource_contract_matches_first_clear(self):
         self.assertEqual(BattleRequest(quest_id='test').options.max_quests,1)
         self.assertEqual(BattleRequest(quest_id='test',options={}).options.max_quests,1)
@@ -355,6 +371,46 @@ class TestRepeatBattleEntry(unittest.TestCase):
         context = patch.object(self.executor, 'navigate', return_value=True)
         self.navigate = context.start()
         self.addCleanup(context.stop)
+
+    def test_constantine_alternate_formation_stops_before_any_combat_action(self):
+        from PIL import Image
+        self.plan.phase = 2
+        self.engine.executed_waves = set()
+        self.engine.current_recommendation.laplace.update(
+            quest_id=91404701, phase=2, steps=[dict(wave=1, turn=1, enemies=[{'hp': 49276}])])
+        self.engine.get_current_screen.side_effect = [(GameScreen.PARTY_CONFIRM, {}), self.loading, self.combat]
+        with tempfile.TemporaryDirectory() as tmp, Image.open(
+                Path(__file__).parent/'fixtures/constantine_turn1_enemy_hud.png') as hud:
+            self.engine.first_clear_observation_dir = Path(tmp)/'observations'
+            self.engine._last_screen_image = hud
+            with self.assertRaisesRegex(ValueError, '敌方与模拟不符'):
+                self.executor.run(self.plan, prepared=True)
+        self.engine._execute_turn_actions.assert_not_called()
+        self.engine._combat_np_after_actions.assert_not_called()
+
+    def test_chapter_interlude_rechecks_original_card_phase_and_ap_on_two_expired_supports(self):
+        self.plan = SimpleNamespace(quest_id='atlas_cn_91500201@phase=1', phase=1, runs=1, first_clear=True,
+                                    kind='friendship', war='第一特异点 邪龙百年战争 奥尔良', spot='拉沙里泰',
+                                    name='神的祭品', ap_per_run=0)
+        rec = self.engine.current_recommendation
+        rec.target_quest_id = self.plan.quest_id
+        rec.laplace.update(account_region='CN', quest_name=self.plan.name)
+        rejected = (GameScreen.SUPPORT_UNAVAILABLE, {'ocr_results':[word('退出',960,844)]})
+        self.engine.get_current_screen.side_effect = [self.support, (GameScreen.PARTY_CONFIRM, {}),
+                                                       self.loading, rejected] * 3
+        self.navigate.side_effect = lambda *args: QuestBattleExecutor.navigate(self.executor, *args)
+        card = dict(id=91500201, name='神的祭品')
+        with patch('src.strategy.quest_catalog.quest_binding', return_value=card) as bind, \
+             patch('src.strategy.rank_up.inspect') as inspect, \
+             patch('src.strategy.interlude.handle_narrative', return_value=False), \
+             patch('src.strategy.quest_battle.ScreenDetector.run_ocr', return_value=[word('开始任务',1750,1000)]):
+            self.assertFalse(self.executor.run(self.plan, prepared=True))
+        self.assertEqual([c.args for c in bind.call_args_list], [(self.plan.quest_id,)] * 3)
+        self.assertEqual([(c.args, c.kwargs) for c in inspect.call_args_list],
+                         [((self.engine, card), {'enter_phase':1, 'expected_cost':0})] * 3)
+        self.assertEqual(self.engine.party_assembler.select_support_on_support_screen.call_count, 3)
+        self.assertEqual(sum(c.args == (960,844) for c in self.engine.ctrl.click.call_args_list), 2)
+        self.assertEqual(self.engine.last_quest_clears, 0)
 
     def first_battle(self):
         screens = [(GameScreen.PARTY_CONFIRM, {}), self.loading, self.combat, self.result,

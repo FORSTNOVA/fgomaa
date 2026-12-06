@@ -1,0 +1,337 @@
+{
+  "region": "JP",
+  "resolution": [
+    1920,
+    1080
+  ],
+  "teams": [
+    {
+      "name": "千利休绿卡队",
+      "front_anchors": [
+        "caster_skadi",
+        "rikyu"
+      ],
+      "opening": [
+        {
+          "servant": 1,
+          "skill": 1,
+          "target": 2
+        },
+        {
+          "servant": 1,
+          "skill": 3,
+          "target": 2
+        },
+        {
+          "servant": 2,
+          "skill": 1
+        },
+        {
+          "servant": 1,
+          "skill": 2
+        }
+      ],
+      "observations": [
+        {
+          "quest": "強化クエスト 果心居士",
+          "phase": 3,
+          "validation": "live_clear",
+          "support": "カーマ（アサシン）",
+          "support_level": 100,
+          "support_np": 2
+        },
+        {
+          "quest": "atlas_jp_93000001",
+          "validation": "simulation",
+          "turns": 2,
+          "support": "スカサハ＝スカディ（ルーラー）"
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "page": "ce_reward",
+      "modes": ["rank", "interlude"],
+      "all": ["ce_reward_type", "ce_reward_touch"],
+      "any": [],
+      "tap": [960, 1040]
+    },
+    {
+      "page": "quest_unlocked",
+      "modes": ["rank", "interlude"],
+      "all": ["quest_unlock_message", "quest_unlock_close"],
+      "any": [],
+      "tap": [960, 845]
+    },
+    {
+      "page": "follow_unlocked_interlude",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "interlude_unlock0",
+        "interlude_unlock1"
+      ],
+      "any": [],
+      "tap": [
+        1240,
+        844
+      ]
+    },
+    {
+      "page": "profile_updated",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "profile_notice0",
+        "profile_notice1"
+      ],
+      "any": [],
+      "tap": [
+        660,
+        845
+      ]
+    },
+    {
+      "page": "special_party_decide",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "special_drag",
+        "special_decide"
+      ],
+      "any": [],
+      "tap": [
+        1750,
+        1000
+      ]
+    },
+    {
+      "page": "special_party_auto",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "special_auto",
+        "special_auto_accept"
+      ],
+      "any": [],
+      "tap": [
+        1390,
+        904
+      ]
+    },
+    {
+      "page": "required_party",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "required_member",
+        "required_close"
+      ],
+      "any": [],
+      "tap": [
+        960,
+        902
+      ]
+    },
+    {
+      "page": "story_defeat_progress",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "defeat_progress",
+        "defeat_progress_start"
+      ],
+      "any": [],
+      "tap": [
+        1250,
+        844
+      ]
+    },
+    {
+      "page": "rank_list",
+      "modes": [
+        "rank"
+      ],
+      "all": [
+        "rank_title",
+        "rank_row"
+      ],
+      "any": [],
+      "tap": [
+        1390,
+        280
+      ]
+    },
+    {
+      "page": "interlude_list",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "interlude"
+      ],
+      "any": [],
+      "tap": [
+        1390,
+        "interlude_row"
+      ]
+    },
+    {
+      "page": "interlude_quick_link",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "interlude"
+      ],
+      "any": [],
+      "tap": [
+        1390,
+        "interlude_quick_link"
+      ]
+    },
+    {
+      "page": "interlude_spot",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "quest_list_close"
+      ],
+      "any": [],
+      "tap": [
+        1390,
+        "interlude_row"
+      ]
+    },
+    {
+      "page": "guest",
+      "modes": [
+        "interlude",
+        "rank"
+      ],
+      "all": [
+        "support_title"
+      ],
+      "any": [
+        "support_row",
+        "support_refresh"
+      ],
+      "tap": [
+        720,
+        435
+      ]
+    },
+    {
+      "page": "formation",
+      "modes": [
+        "interlude",
+        "rank"
+      ],
+      "all": [
+        "party_title"
+      ],
+      "any": [
+        "start",
+        "battle_start"
+      ],
+      "tap": [
+        1750,
+        1005
+      ]
+    },
+    {
+      "page": "story_confirm",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "skip_confirm"
+      ],
+      "any": [],
+      "tap": [
+        1242,
+        841
+      ]
+    },
+    {
+      "page": "story_only",
+      "modes": [
+        "interlude"
+      ],
+      "all": [],
+      "any": [
+        "no_battle",
+        "late_party"
+      ],
+      "tap": [
+        1253,
+        847
+      ]
+    },
+    {
+      "page": "story",
+      "modes": [
+        "interlude"
+      ],
+      "all": [
+        "story_skip"
+      ],
+      "any": [],
+      "tap": [
+        1794,
+        58
+      ]
+    },
+    {
+      "page": "results",
+      "modes": [
+        "combat",
+        "rank",
+        "interlude"
+      ],
+      "all": [],
+      "any": [
+        "bond",
+        "exp",
+        "clear",
+        "skill_up",
+        "skill_up_alt",
+        "skill_unlock",
+        "bond_up",
+        "bond_up_alt",
+        "np_up",
+        "np_up_alt",
+        "bond_continue"
+      ],
+      "tap": [
+        960,
+        970
+      ]
+    },
+    {
+      "page": "finish_guest",
+      "modes": [
+        "combat",
+        "rank",
+        "interlude"
+      ],
+      "all": [
+        "friend_prompt",
+        "friend_finish"
+      ],
+      "any": [],
+      "tap": [
+        490,
+        920
+      ]
+    }
+  ]
+}

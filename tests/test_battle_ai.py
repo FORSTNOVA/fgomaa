@@ -152,6 +152,15 @@ class TestBattleAINative(unittest.TestCase):
         turn2=self.replay(start,self.turn()+[{'kind':'enemy_turn'}])
         self.assertTrue(any(r['timing']=='field:turnStart' and r['type']=='skill' for r in turn2['scene']['ai_trace']))
 
+    def test_field_skill_buffs_enemy_target_from_player_side(self):
+        # 君士坦丁幕间的第一道防壁由场地对敌方全体施放。
+        shield = self.engine.service.data.get('JP', 'skill', 94098616)
+        act = dict(id=800375, type='skillId', target='random', skillId=shield['id'], skillLv=1, skill=shield)
+        field = [dict(node(group=FIELD_AI, act=act), timing=1)]
+        scene = self.make(field=field)['scene']
+        self.assertTrue(all(any(b['type'] == 'upDefence' for b in e['buffs']) for e in scene['enemies']))
+        self.assertFalse(any(b['type'] == 'upDefence' for p in scene['players'] for b in p['buffs']))
+
     def test_battle_script_sequence_skill_and_freeze_survive_reload_offline(self):
         field=[node(group=FIELD_AI,act={'id':1,'type':'battleScript','script':{'battleScriptId':SCRIPT}})];field[0]['timing']=1
         scripts={SCRIPT:[{'id':SCRIPT,'idx':2,'playOrder':2,'battleScriptAction':'message','script':{'messageText':'test'}},

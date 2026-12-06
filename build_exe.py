@@ -30,12 +30,16 @@ def build():
         "--onedir",                  # 绿色目录模式 (MAA 官方同款发布结构)
         "--noconsole",               # 纯净窗口模式，不弹出黑色控制台黑框
         "--clean",
-        f"--add-data={root_dir / 'data'};data",
+        *(f"--add-data={item};{('data/' + item.name) if item.is_dir() else 'data'}"
+          for item in (root_dir / "data").iterdir() if not item.name.startswith("user_account.json")),
         f"--add-data={root_dir / 'config'};config",
         f"--add-data={root_dir / 'web'};web",
         "--collect-all=rapidocr_onnxruntime",
         "--collect-all=onnxruntime",
         "--collect-all=yaml",
+        "--collect-all=pythonnet",
+        "--collect-all=clr_loader",
+        f"--add-data={root_dir / 'runtime/desktop'};runtime/desktop",
         "--hidden-import=scipy.optimize",
         "--hidden-import=PIL",
         "--hidden-import=cv2",
@@ -72,9 +76,9 @@ def build():
         for item in built_source.iterdir():
             dest = target_app_dir / item.name
             if item.is_dir():
-                if dest.exists():
+                if dest.exists() and item.name != "data":
                     shutil.rmtree(dest, ignore_errors=True)
-                shutil.copytree(item, dest, dirs_exist_ok=True)
+                shutil.copytree(item, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("user_account.json*"))
             else:
                 shutil.copy2(item, dest)
 
@@ -83,7 +87,7 @@ def build():
             src_f = root_dir / folder
             dst_f = target_app_dir / folder
             if src_f.exists():
-                shutil.copytree(src_f, dst_f, dirs_exist_ok=True)
+                shutil.copytree(src_f, dst_f, dirs_exist_ok=True, ignore=shutil.ignore_patterns("user_account.json*"))
 
         # 采用 Windows 系统原生纯净 ucrtbase.dll 覆盖 Conda 的旧版本 DLL，彻底解决 0xc000012f 与 Failed to load Python DLL 问题
         internal_dir = target_app_dir / "_internal"
@@ -118,7 +122,7 @@ def build():
             "====================================\n"
             "1. 双击运行 FGO-MAA.exe 即可启动 MAA 风格桌面客户端。\n"
             "2. 本客户端支持自动连接 MuMu 12 / 雷电模拟器。\n"
-            "3. 如遇端口占用或安全软件拦截，请将本目录加入白名单。\n",
+            "3. 桌面界面使用系统 WebView2 Runtime。\n",
             encoding="utf-8"
         )
 

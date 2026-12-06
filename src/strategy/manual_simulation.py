@@ -1,4 +1,4 @@
-"""手动六人编队、严格行动顺序和可保存的本地模拟方案。"""
+"""手动编队、严格行动顺序和可保存的本地模拟方案。"""
 from __future__ import annotations
 
 import copy
@@ -153,15 +153,28 @@ class ManualTurn(StrictModel):
 
 class ManualPlan(StrictModel):
     quest_id: str = Field(min_length=1, max_length=100)
-    party: list[ManualSlot] = Field(min_length=6, max_length=6)
+    party: list[ManualSlot] = Field(min_length=2, max_length=6)
     mystic_code_id: int | None = Field(default=None, ge=1)
     mystic_code_lv: Level | None = None
     turns: list[ManualTurn] = Field(min_length=1, max_length=30)
 
     @model_validator(mode='after')
     def party_and_outfit(self):
-        if sum(slot.source == 'support' for slot in self.party) != 1:
+        size = len(self.party)
+        if size not in (2, 6):
+            raise ValueError('编队须为 6 人标准阵容，或 2 人冠位认定战阵容')
+        supports = sum(slot.source == 'support' for slot in self.party)
+        if size == 2 and supports > 1:
+            raise ValueError('两人编队最多包含一名助战')
+        if size == 6 and supports != 1:
             raise ValueError('六人编队须包含5名自有角色和1名自定义助战')
+        for turn in self.turns:
+            for action in turn.actions:
+                slots = [action.actor, action.target]
+                if action.swap is not None:
+                    slots.extend(action.swap)
+                if any(slot is not None and slot > size for slot in slots):
+                    raise ValueError(f'行动槽位超出 {size} 人编队范围')
         owned = [s.svt_id for s in self.party if s.source == 'owned']
         if len(set(owned)) != len(owned):
             raise ValueError('不能重复编入同一名自有角色')
@@ -238,12 +251,19 @@ class ManualSimulation:
         validate_ownership(plan, parser)
         service = self.service
         entry, quest, region = service._load_quest(plan.quest_id,cancel_event)
+        duo = any(row['restriction']['type'] == 'svtNum' and row['restriction']['targetVals'] == [2]
+                  for row in quest.get('restrictions', []))
+        if duo and len(plan.party) != 2:
+            raise ValueError('该关卡限制 2 人出击，请调整为 2 人编队')
+        if not duo and len(plan.party) != 6:
+            raise ValueError('标准关卡需 6 人完整编队')
+        account_region = parser.region
         const_data = service.data.constants()
         notes = ['按最低伤害浮动0.9严格执行手动顺序，不补放技能、不自动换人或改礼装。',
                  '仅模拟己方行动；不计敌方攻击及未建模的额外加成，不作为自动出击校验。',
                  '自有练度以账号为默认值，按本次编队的自定义数值覆盖。助战使用所填写的配置。',
                  '模拟允许同名礼装同时装备，等级与满破状态按各槽位计算。']
-        if region == 'JP':
+        if region == 'JP' and account_region == 'CN':
             notes.append('国服缺少敌人数据，使用同ID、同阶段日服样本。')
         servants, ces, team = {}, {}, []
         for index, slot in enumerate(plan.party,1):
@@ -257,7 +277,7 @@ class ManualSimulation:
                 costume_id, skill_ids, np_id = form
             use_form = costume_id is not None and costume_id > 4
             if use_form or slot.svt_id not in servants:
-                servants[slot.svt_id] = service.data.get('CN','servant',slot.svt_id,lore=True) if use_form else service.data.get('CN','servant',slot.svt_id)
+                servants[slot.svt_id] = service.data.get(account_region, 'servant', slot.svt_id, lore=use_form)
             servant = servants[slot.svt_id]
             if slot.source == 'owned':
                 profile = slot.owned_stats.apply(imported) if slot.owned_stats is not None else imported
@@ -302,7 +322,7 @@ class ManualSimulation:
                 row['battle_chara_id'] = battle_chara_id
             if slot.ce_id is not None:
                 if slot.ce_id not in ces:
-                    ces[slot.ce_id] = service.data.get('CN','equip',slot.ce_id)
+                    ces[slot.ce_id] = service.data.get(account_region, 'equip', slot.ce_id)
                 equip = ces[slot.ce_id]
                 stats = (slot.support_ce if slot.source == 'support'
                          else slot.owned_ce or parser.craft_essences[slot.ce_id])
@@ -314,13 +334,15 @@ class ManualSimulation:
                 row['ce'] = {'ce_id':slot.ce_id,'name':equip['name'],'lv':stats.lv,'is_mlb':stats.is_mlb}
             team.append(row)
         mc_id = plan.mystic_code_id
-        mc = service.data.get('CN','MC',mc_id) if mc_id else None
+        mc = service.data.get(account_region, 'MC', mc_id) if mc_id else None
         mc_lv = (plan.mystic_code_lv or parser.mystic_codes[mc_id]) if mc_id else 0
         if mc and not 1 <= mc_lv <= mc['maxLv']:
             raise ValueError('御主礼装等级无效')
         data = {'servants':list(servants.values()),'craft_essences':list(ces.values()),'quest':quest,
                 'mystic_codes':[mc] if mc else [],'const_data':const_data,
                 'base_skills':[json.loads(p.read_text(encoding='utf-8')) for p in (service.data.root/'JP/skill').glob('*.json')]}
+        if entry.get('event_id'):
+            data['war']={'id':quest['warId'],'eventId':entry['event_id']}
         request = {'protocol':4,'mode':'manual','quest_id':entry['id'],'phase':entry['phase'],'quest_data':'quest',
                    'team':team,'mystic_code_id':mc_id,'mystic_code_lv':mc_lv,
                    'manual_turns':[turn.model_dump() for turn in plan.turns]}
@@ -352,7 +374,7 @@ class ManualSimulation:
             if not result.get('success') or result.get('mode') != 'manual':
                 raise LaplaceError(result.get('message','手动模拟引擎没有返回有效结果'))
             simulation = result['manual']
-            return {**metadata,**simulation,'mode':'manual','engine':'Chaldea Laplace',
+            return {**metadata,**simulation,'wave_count':len(payload['data']['quest']['stages']),'mode':'manual','engine':'Chaldea Laplace',
                     'input_digest':_digest(payload),'plan':plan.model_dump(),'auto_battle_eligible':False}
         finally:
             service._lock.release()

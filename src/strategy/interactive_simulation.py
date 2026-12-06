@@ -223,7 +223,7 @@ class InteractiveSimulation:
         self.write(self.root/'sessions'/(identity+'.json'),session)
         return self.replay(identity,[],cancel_event)
 
-    def replay(self,identity,events,cancel_event=None):
+    def replay(self,identity,events,cancel_event=None,*,observations=None):
         identity=valid_id(identity)
         if not isinstance(events,list) or len(events)>600:raise ValueError('操作数量无效')
         file=self.root/'sessions'/(identity+'.json')
@@ -233,6 +233,8 @@ class InteractiveSimulation:
         if version not in (1,2,3):raise ValueError('进场快照版本不受支持')
         compiled=compile_events(events,version=version)
         payload['request'].update(compiled,interactive=True)
+        if observations is not None:
+            payload["request"]["observed_commands"]=observations
         service=self.service;event=cancel_event or threading.Event()
         service.data.cancel_event=event
         manifest=json.loads((service.runtime/'manifest.json').read_text(encoding='utf-8'))

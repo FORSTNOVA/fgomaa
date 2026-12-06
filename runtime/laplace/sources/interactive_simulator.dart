@@ -149,8 +149,9 @@ Future<Map<String,dynamic>> simulateInteractive(Map<String,dynamic> request) asy
     if(enemyActions>=3 || candidates.isEmpty || battle.nonnullPlayers.isEmpty) {await finishEnemy();return;}
     if(ai!=null) {
       final required=candidates.fold<int>(0,(sum,e){final deficit=(e.niceEnemy?.ai?.minActNum??0)-(enemyCounts[e.uniqueId]??0);return sum+(deficit>0?deficit:0);});
-      if(required>3-enemyActions)throw StateError('敌方最低行动次数无法在本回合内满足');
-      if(required==3-enemyActions)candidates=candidates.where((e)=>(enemyCounts[e.uniqueId]??0)<(e.niceEnemy?.ai?.minActNum??0)).toList();
+      // Large formations contend for the same three enemy actions. Allocate the
+      // remaining budget among actors whose requested minimum is still unmet.
+      if(required>=3-enemyActions)candidates=candidates.where((e)=>(enemyCounts[e.uniqueId]??0)<(e.niceEnemy?.ai?.minActNum??0)).toList();
     }
     // Basic policy, not a reconstruction of quest-specific server AI.
     final total=candidates.fold<int>(0,(v,e)=>v+(e.niceEnemy?.ai?.actPriority??500).clamp(1,100000));
@@ -202,10 +203,32 @@ Future<Map<String,dynamic>> simulateInteractive(Map<String,dynamic> request) asy
   }
   try {checkErrors();} catch(error) {failure={'event':0,'message':error.toString()};}
   deck.sync();
+  final appliedTurns=<int>{};
+  void applyCommandReadings({bool afterSkills=false}) {
+    if(phase!='commands' || won() || lost())return;
+    final turn=battle.totalTurnCount;
+    final reading=request['observed_commands']?['$turn'];
+    if(reading==null || (reading['after_skills']==true)!=afterSkills || !appliedTurns.add(turn))return;
+    final enemy=battle.nonnullEnemies.single;
+    final hp=reading['enemy_hp'] as int;
+    if(battle.waveCount!=reading['wave'] || (afterSkills
+        ? (enemy.niceEnemy?.npcId!=reading['npc_id'] || enemy.maxHp!=reading['enemy_max_hp'] || hp<1 || hp>enemy.maxHp)
+        : enemy.hp!=hp)) {
+      throw StateError('实机敌方 HP 或波次与模拟断点不一致：${enemy.hp}');
+    }
+    enemy.hp=hp;
+    for(final entry in (reading['players'] as List).asMap().entries) {
+      final actor=battle.onFieldAllyServants[entry.key]!;
+      final np=entry.value['np'] as int;
+      if(actor.svtId!=entry.value['id'] || np<0 || np>300)throw StateError('实机在场身份或 NP 读数无效');
+      actor.np=np*100;
+    }
+  }
   final events=request['interactive_events'] as List;
   for(int eventIndex=0;eventIndex<events.length && failure==null;eventIndex++) {
     final event=Map<String,dynamic>.from(events[eventIndex]);
     try {
+      applyCommandReadings();
       if(battle.isBattleWin || lost() || ai?.outcome!=null)throw StateError('战斗已经结束');
       final kind=event['kind'];
       if(kind=='enemy_step'||kind=='enemy_turn') {
@@ -220,7 +243,8 @@ Future<Map<String,dynamic>> simulateInteractive(Map<String,dynamic> request) asy
         if(index>=battle.onFieldEnemies.length || battle.onFieldEnemies[index]==null)throw StateError('敌方目标不在场');
         battle.enemyTargetIndex=index;
       } else if(kind=='cards') {
-        if(phase!='commands')throw StateError('当前不能进入选卡');phase='cards';
+        if(phase!='commands')throw StateError('当前不能进入选卡');
+        applyCommandReadings(afterSkills:true);phase='cards';
       } else if(kind=='back') {
         if(phase!='cards')throw StateError('当前不在选卡阶段');phase='commands';selected.clear();
       } else if(kind=='unselect') {
@@ -265,6 +289,7 @@ Future<Map<String,dynamic>> simulateInteractive(Map<String,dynamic> request) asy
       checkErrors();
     } catch(error) {failure={'event':eventIndex+1,'message':error.toString()};break;}
   }
+  if(failure==null)applyCommandReadings();
   if(won())phase='won';else if(lost())phase='lost';
   for(final s in [...battle.nonnullPlayers,...battle.nonnullBackupPlayers])allPlayers[s.startingPosition]=s;
   Map<String,dynamic> player(BattleServantData s) {

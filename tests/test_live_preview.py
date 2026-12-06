@@ -23,10 +23,10 @@ class TestLivePreview(unittest.TestCase):
         state = GlobalState.__new__(GlobalState)
         state._preview_lock = threading.Lock()
         state._controller = Mock(device_serial='127.0.0.1:16416')
-        state.device_mgr = Mock(adb_path='mumu-adb', **{'run_adb.return_value': (1, 'offline')})
+        state.device_mgr = Mock(adb_path='mumu-adb', **{'select_device.return_value': Mock(serial='127.0.0.1:16417')})
         with patch('src.server.web_server.FGOController') as controller:
             self.assertIs(state.capture_preview(), controller.return_value.screencap.return_value)
-        controller.assert_called_once_with(adb_path='mumu-adb', log_callback=state.add_log)
+        controller.assert_called_once_with(device_serial='127.0.0.1:16417', adb_path='mumu-adb', log_callback=state.add_log)
         controller.return_value.screencap.assert_called_once_with(require_capture=True)
 
     def test_failed_capture_is_not_returned_as_a_valid_preview_frame(self):

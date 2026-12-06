@@ -148,11 +148,12 @@ def test_packet_capturer_and_toplogin_har_parsing():
     assert len(servants) == 2
     assert servants[704000].lv == 100 and servants[704000].np_lv == 5
     assert servants[704000].get_append_np_charge() == 20
-    # 验证概念礼装 (9405300 = 海上飞行者: 50%NP + 15%NP回收 + 8%蓝卡) 也被同步抓取入库！
+    # 海上飞行者满破为初始 50% NP、15% 宝具威力和 8% 蓝卡性能。
     assert 9405300 in parser.craft_essences
     ce_ocean = parser.craft_essences[9405300]
     assert ce_ocean.name == "海上飞行者"
-    assert ce_ocean.initial_np == 50 and ce_ocean.np_gain_rate == 15 and ce_ocean.card_buff_color == "Arts"
+    assert (ce_ocean.initial_np, ce_ocean.np_gain_rate, ce_ocean.np_damage_up,
+            ce_ocean.card_buff_color, ce_ocean.card_buff_rate) == (50, 0, 15, "Arts", 8)
 
     # 3. 测试 FGOPacketCapturer 回调闭环
     captured_counts = []

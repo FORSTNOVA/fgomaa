@@ -39,6 +39,8 @@
     "Berserker": "berserker"
   },
   "traits": {
+    "男性": "male",
+    "女性": "female",
     "从者": "servant",
     "从者(除拟似/亚种外)": "servant",
     "魔性": "demonic",

@@ -162,7 +162,8 @@ _load_full_craft_essence_catalog()
 class ChaldeaParser:
     """迦勒底及 FGO 导出账户数据解析器（同时管理从者与概念礼装）"""
 
-    def __init__(self, names_dict_path: Optional[str | Path] = None):
+    def __init__(self, names_dict_path: Optional[str | Path] = None, *, region="CN"):
+        self.region = region
         self.names_path = Path(names_dict_path or get_resource_path("data/servant_names.json"))
         self.id_to_name: Dict[str, str] = {}
         self.servants: Dict[int, ServantProfile] = {}
@@ -170,6 +171,7 @@ class ChaldeaParser:
         self.servant_copies: List[ServantProfile] = []
         self.quest_records: Dict[int, Dict[str, int]] = {}
         self.quest_records_complete = False
+        self.snapshot_time = 0
         self.mystic_codes: Dict[int, int] = {}
         self.mystic_codes_complete = False
         self.craft_essences: Dict[int, CraftEssenceProfile] = {}
@@ -222,7 +224,7 @@ class ChaldeaParser:
 
         if isinstance(data, str):
             s = data.strip()
-            if "%" in s[:80] or s.endswith("%3D") or s.endswith("%3d"):
+            if "%" in s and not s.startswith(("{", "[")):
                 s = unquote(s).strip()
             if not (s.startswith("{") or s.startswith("[")):
                 try:
@@ -246,6 +248,15 @@ class ChaldeaParser:
                 return data
 
         if isinstance(data, dict):
+            if isinstance(data.get("users"), list):
+                index = data.get("curUserKey", 0)
+                if type(index) is not int or not 0 <= index < len(data["users"]):
+                    raise ValueError("Chaldea 备份的当前账号索引无效")
+                user = data["users"][index]
+                if not isinstance(user, dict):
+                    raise ValueError("Chaldea 备份缺少当前账号")
+                return {**user, "region": user.get("region", "JP"), "_chaldea_user": True}
+
             # 兼容 FGO 原始抓包 toplogin 的 cache.replaced.userSvt / cache.updated.userSvt 结构
             if "cache" in data and isinstance(data["cache"], dict):
                 cache = data["cache"]
@@ -263,15 +274,23 @@ class ChaldeaParser:
                             old_rows = combined[table]
                             if all(isinstance(r, dict) and key in r for r in old_rows + rows):
                                 merged = {str(r[key]): r for r in old_rows}
-                                merged.update({str(r[key]): r for r in rows})
+                                for row in rows:
+                                    row_key = str(row[key])
+                                    merged[row_key] = {**merged.get(row_key, {}), **row}
                                 rows = list(merged.values())
                         combined[table] = rows
                 if any(k in combined for k in ("userSvt", "userServant", "userSvtStorage")):
-                    combined["quest_records_complete"] = "userQuest" in cache.get("replaced", {})
+                    replaced = cache.get("replaced") or {}
+                    combined["quest_records_complete"] = "userQuest" in replaced
+                    combined["_full_roster"] = any(isinstance(replaced.get(k), list) and replaced[k]
+                                                   for k in ("userSvt", "userServant"))
+                    combined["snapshot_time"] = cache.get("serverTime", 0)
                     return combined
 
             # 兼容 .har (HTTP Archive) 抓包文件
             if "log" in data and isinstance(data["log"], dict) and "entries" in data["log"]:
+                best = None
+                best_rank = None
                 for entry in data["log"].get("entries", []):
                     resp = entry.get("response", {})
                     content = resp.get("content", {})
@@ -280,16 +299,25 @@ class ChaldeaParser:
                         continue
                     if content.get("encoding") == "base64":
                         try:
-                            text = base64.b64decode(text).decode("utf-8", errors="ignore")
+                            decoded = base64.b64decode(text)
+                            if decoded.startswith(b"\x1f\x8b"):
+                                decoded = gzip.decompress(decoded)
+                            text = decoded.decode("utf-8")
                         except Exception:
                             continue
                     extracted = ChaldeaParser._extract_raw_payload(text)
-                    if isinstance(extracted, dict) and any(k in extracted for k in (
-                            "userSvt", "userServant", "userSvtStorage", "servants", "servant_copies")):
-                        return extracted
-                    if isinstance(extracted, list) and any(isinstance(row, dict) and
+                    if isinstance(extracted, dict) and extracted.get("_full_roster") is not False and any(
+                            extracted.get(k) for k in ("userSvt", "userServant", "servants", "servant_copies")):
+                        rank = (int(extracted.get("snapshot_time") or 0), entry.get("startedDateTime", ""))
+                    elif isinstance(extracted, list) and any(isinstance(row, dict) and
                             any(k in row for k in ("svtId", "svt_id")) for row in extracted):
-                        return extracted
+                        rank = (0, entry.get("startedDateTime", ""))
+                    else:
+                        continue
+                    if best_rank is None or rank >= best_rank:
+                        best, best_rank = extracted, rank
+                if best is not None:
+                    return best
 
         return data
 
@@ -306,7 +334,8 @@ class ChaldeaParser:
     def export_data(self) -> Dict[str, Any]:
         """保存配队所需账户状态，不包含登录会话或个人身份字段。"""
         copies = self.servant_copies or list(self.servants.values()) + list(self.storage_servants.values())
-        return {"account_schema": 2,
+        return {"account_schema": 2, "region": self.region,
+                **({"snapshot_time": self.snapshot_time} if self.snapshot_time else {}),
                 "servant_copies": [s.model_dump() for s in copies],
                 "quest_records_complete": self.quest_records_complete,
                 "userQuest": list(self.quest_records.values()),
@@ -361,7 +390,7 @@ class ChaldeaParser:
             np_turn = int(cat.get("np_per_turn", 0))
             drop_b = cat.get("drop_bonus", "")
             has_effect = (init_np > 0 or np_gain > 0 or np_dmg > 0 or c_rate > 0 or np_turn > 0 or bool(drop_b))
-            if not has_effect and lv < 15 and "is_mlb" not in item:
+            if self.region != "JP" and not has_effect and lv < 15 and "is_mlb" not in item:
                 return None
             return CraftEssenceProfile(
                 ce_id=ce_id,
@@ -376,6 +405,9 @@ class ChaldeaParser:
                 np_per_turn=np_turn,
                 drop_bonus=drop_b,
             )
+
+        if self.region == "JP" and not cat:
+            item = {"name": f"概念礼装_{ce_id}", **item}
 
         # 若为自定义礼装或带有显式词条字段的礼装对象
         if any(k in item for k in ["initial_np", "np_gain_rate", "card_buff_color", "np_damage_up", "name"]):
@@ -471,15 +503,61 @@ class ChaldeaParser:
                   "quest_records", "quest_records_complete", "mystic_codes", "mystic_codes_complete", "storage_craft_essences")
         previous = {field: getattr(self, field) for field in fields}
         try:
-            return self._parse_data(data)
+            extracted = self._extract_raw_payload(data)
+            if isinstance(extracted, dict) and (self.region == "JP" or extracted.get("_chaldea_user")):
+                declared = extracted.get("region")
+                if isinstance(declared, str) and declared.upper() != self.region:
+                    raise ValueError(f"文件标注的区服与目标区服 {self.region} 不一致")
+                if extracted.get("_chaldea_user") or (
+                    isinstance(extracted.get("servants"), dict) and any(
+                        str(key).isdigit() and 0 < int(key) < 10000 for key in extracted["servants"]
+                    )
+                ):
+                    extracted = self._chaldea_user(extracted)
+            if isinstance(extracted, dict) and extracted.get("_full_roster") is False:
+                return {}
+            stamp = int(extracted.get("snapshot_time") or 0) if isinstance(extracted, dict) else 0
+            result = self._parse_data(extracted)
+            if result or self.craft_essences is not previous["craft_essences"]:
+                self.snapshot_time = stamp
+            return result
         except Exception:
             for field, value in previous.items():
                 setattr(self, field, value)
             raise
 
+    def _chaldea_user(self, user):
+        """Chaldea 原生备份使用图鉴编号，服务器明细使用游戏 ID。"""
+        path = get_resource_path("data/jp_collection_ids.json")
+        mapping = json.loads(path.read_text(encoding="utf-8"))
+        rows = []
+        duplicates = user.get("dupServantMapping") or {}
+        for number, status in user.get("servants", {}).items():
+            cur = status.get("cur", {})
+            if not cur.get("favorite"):
+                continue
+            original = str(duplicates.get(number, number))
+            if original not in mapping["basic_servant"]:
+                raise ValueError(f"缺少日服从者图鉴编号 {original} 的对应数据")
+            sid, name = mapping["basic_servant"][original]
+            skills = cur.get("skills") or []
+            row = {"svtId": sid, "name": name, "lv": cur.get("lv", 1), "npLv": cur.get("npLv") or 1,
+                   "limitCount": cur.get("ascension", 0), "appendSkills": cur.get("appendSkills", []),
+                   "atk_fou": self._chaldea_fou(cur, "Atk"), "hp_fou": self._chaldea_fou(cur, "Hp")}
+            row.update({f"skillLv{i}": v for i, v in enumerate(skills[:3], 1)})
+            rows.append(row)
+        for number, status in user.get("craftEssences", {}).items():
+            if status.get("status") != 2:
+                continue
+            if number not in mapping["basic_equip"]:
+                raise ValueError(f"缺少日服礼装图鉴编号 {number} 的对应数据")
+            cid, name = mapping["basic_equip"][number]
+            rows.append({"svtId": cid, "name": name, "lv": status.get("lv", 1),
+                         "limitCount": status.get("limitCount", 0)})
+        return {"userSvt": rows, "mystic_codes": user.get("mysticCodes", {})}
+
     def _parse_data(self, data: Any) -> Dict[int, ServantProfile]:
         """从抓包响应、HAR归档、Chaldea导号字典或列表结构中同时提取从者与概念礼装"""
-        data = self._extract_raw_payload(data)
         previous = (self.servants, self.storage_servants, self.servant_copies, self.craft_essences,
                     self.quest_records, self.quest_records_complete, self.mystic_codes, self.mystic_codes_complete,
                     self.storage_craft_essences)

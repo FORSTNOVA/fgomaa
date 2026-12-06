@@ -1,20 +1,18 @@
 """Run a selected battle recording against an explicitly bound live quest."""
 from pathlib import Path
 from types import SimpleNamespace
-from io import BytesIO
 import json
 import threading
 import time
 import uuid
 
-import cv2
-import numpy as np
 from PIL import Image
 
 from src.core.controller import FGOController
 from src.core.device_manager import DeviceManager
 from src.core.path_helper import get_root_dir
 from src.strategy.ap_recovery import AppleRecovery
+from src.strategy.auto_party_assembler import AutoPartyAssembler, to_stage_image
 from src.strategy.craft_essence_picker import CraftEssencePicker, EquipmentTarget
 from src.strategy.interactive_simulation import InteractiveSimulation
 from src.strategy.quest_battle import QuestBattleExecutor
@@ -51,11 +49,15 @@ class RecordedFarmRunner:
     def verify_party(self, engine, party, data):
         ctrl = engine.ctrl
         picker = CraftEssencePicker(ctrl, self.log)
-        image, ocr = picker.frame()
+        if engine.is_cancelled():
+            raise RuntimeError('任务已取消')
+        raw = ctrl.wait_for_still(timeout=2.0, min_still_duration=.2, diff_threshold=.012)
+        image = to_stage_image(raw)
+        ocr = ScreenDetector.run_ocr(image)
         if not picker.is_party(ocr):
             raise RuntimeError('未确认出击编队界面')
         for code in data['mystic_codes']:
-            if not self.matches_mystic_code(image, code):
+            if not self.matches_mystic_code(raw, code):
                 raise RuntimeError(f"御主礼装与录制的{code['name']}不一致或无法确认")
         servants = {servant['id']:servant for servant in data['servants']}
         for row in party:
@@ -80,7 +82,7 @@ class RecordedFarmRunner:
             equip = equips[ce['ce_id']]
             face = equip['extraAssets']['faces']['equip'][str(equip['id'])]
             target = EquipmentTarget(slot, ce['ce_id'], ce['name'], ce['lv'], ce['is_mlb'],
-                                     equip['lvMax'], face, row['name'], equip['rarity'])
+                                     equip['lvMax'], face, row['svt_id'], equip['rarity'])
             if row['source'] == 'support':
                 x1, _, x2, _ = engine.party_assembler.SLOT_ROIS[slot]
                 if picker.face_score(image, {'roi':(x1, 558, x2, 815)}, target) < .75:
@@ -102,17 +104,7 @@ class RecordedFarmRunner:
 
     @staticmethod
     def matches_mystic_code(image, code):
-        from src.server.battle_assets import cached_image
-        roi = np.asarray(image.convert('RGB'))[962:1079,20:139].copy()
-        for url in code.get('extraAssets',{}).get('item',{}).values():
-            rgba = np.asarray(Image.open(BytesIO(cached_image(url))).convert('RGBA'))
-            for size in range(66,113,2):
-                template = cv2.resize(rgba,(size,size))
-                mask = (template[:,:,3]>230).astype('uint8')*255
-                score = cv2.matchTemplate(roi,template[:,:,:3].copy(),cv2.TM_SQDIFF_NORMED,mask=mask)
-                if np.any(np.isfinite(score) & (score<.05)):
-                    return True
-        return False
+        return AutoPartyAssembler.matches_mystic_code(image, code)
 
     def execute_turns(self, engine, turns):
         ctrl = engine.ctrl
@@ -135,18 +127,22 @@ class RecordedFarmRunner:
                     raise RuntimeError(f'第{turn.wave}面第{turn.turn}回合的技能未确认生效')
             np_slots = [slot for slot in turn.chain if slot is not None]
             if np_slots:
-                np_map, _ = engine._get_current_np_and_ready_skills()
+                np_map, _ = engine._get_current_np_and_ready_skills(required_slots=np_slots)
                 if any(np_map.get(slot, 0) < 100 for slot in np_slots):
                     raise RuntimeError(f'录制指定的宝具未确认满充能，识别结果 {np_map}')
             if not ctrl.play_recorded_cards(turn.chain, turn.colors):
                 raise RuntimeError('实机选卡未确认完成')
-            engine._wait_after_attack(max_wait=32)
+            if engine._wait_after_attack(max_wait=85, previous=(turn.wave, turn.turn), recorded=True) is False:
+                raise RuntimeError("录制出牌后未确认回合推进或结算")
         self.wait_for(engine, (GameScreen.BATTLE_RESULT,), 55)
 
     def start_battle(self, engine, turns, on_submit):
         ctrl = engine.ctrl
-        ocr = ScreenDetector.run_ocr(ctrl.screencap(force_fresh=True))
-        start = ScreenDetector.find_text_coordinate(ocr, '开始任务', (1400, 800, 1920, 1080))
+        frame = ctrl.screencap(force_fresh=True)
+        if isinstance(frame, Image.Image) and frame.size != (1920, 1080):
+            frame = frame.resize((1920, 1080))
+        ocr = ScreenDetector.run_ocr(frame)
+        start = ScreenDetector.find_text_coordinate(ocr, '开始任务', (1250, 800, 1920, 1080))
         if start is None or engine.is_cancelled():
             raise RuntimeError('未确认出击按钮')
         on_submit()
@@ -164,9 +160,7 @@ class RecordedFarmRunner:
             raise ValueError('当前实机助战选择需录制在第3槽位')
         if (target.game_id, target.phase) != (quest['game_id'], quest['phase']):
             raise ValueError('实机关卡目录与进场快照不一致')
-        devices = self.device_manager.get_connected_devices(auto_connect=False, include_resolution=False)
-        if not any(device.serial == device_serial and device.state == 'device' for device in devices):
-            raise ValueError('所选模拟器不在线')
+        device_serial = self.device_manager.select_device(device_serial, require_explicit=True).serial
         folder = self.report_root/uuid.uuid4().hex
         folder.mkdir(parents=True)
         report = {'recording_id':recording_id, 'status':'checking', 'confirmed_clears':0,
@@ -201,6 +195,7 @@ class RecordedFarmRunner:
                 report['observation'] = observation
             self.log(f"[录制关卡] {quest['name']} 阶段 {quest['phase']}，消耗 {cost} AP")
             engine.quest_resource_check = lambda _: not engine.is_cancelled()
+            target = target.model_copy(update={'ap_per_run':cost})
             if not QuestBattleExecutor(engine).navigate(target, target.war, target.spot, target.name):
                 raise RuntimeError('无法进入已经核对的关卡')
             _, details = self.wait_for(engine, (GameScreen.SUPPORT_SELECT,), 18)

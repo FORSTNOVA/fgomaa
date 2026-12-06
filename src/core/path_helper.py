@@ -9,7 +9,13 @@ from pathlib import Path
 
 
 def get_root_dir() -> Path:
-    """获取项目主根目录 (优先 exe 同级，其次 _MEIPASS，其次源码根目录)"""
+    """账号任务把私有运行数据写入该账号目录。"""
+    if 'FGOMAA_ACCOUNT_ROOT' in os.environ:
+        return Path(os.environ['FGOMAA_ACCOUNT_ROOT'])
+    return get_install_dir()
+
+
+def get_install_dir() -> Path:
     if getattr(sys, 'frozen', False):
         exe_dir = Path(sys.executable).parent
         return exe_dir
@@ -26,6 +32,8 @@ def get_resource_path(sub_path: str) -> Path:
       4. 源码项目根目录 (开发模式)
     """
     clean_sub = Path(sub_path)
+    if clean_sub == Path("data/user_account.json"):
+        return get_root_dir() / clean_sub
 
     # 1. exe 同级目录
     if getattr(sys, 'frozen', False):

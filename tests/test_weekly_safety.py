@@ -102,6 +102,38 @@ class TestWeeklyScanner(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertIn("无法解析", result.message)
 
+    def test_completed_cards_skip_objective_parsing_and_planning(self):
+        frame = self.ui.frame
+        self.ui.descriptions[3:6] = ["通关5次任意关卡", "通关10次任意关卡", "击败3个具有未知XYZ特性的敌人"]
+
+        def mixed_progress(**kwargs):
+            img = frame(**kwargs)
+            if self.ui.page == 1:
+                rows = img.info["ocr"]
+                rows[:] = [row for row in rows if row[1] != "目标进行度 0/3"]
+                rows.extend([word("已完成", 1366, 520), word("目标进行度 5/10", 1030, 755),
+                             word("目标进行度 3/3", 1030, 990)])
+            return img
+
+        self.ui.ctrl.wait_for_still.side_effect = mixed_progress
+        result = self.scanner.solve()
+        self.assertTrue(result.success, result.message)
+        self.assertEqual(len(result.requirements), 4)
+        self.assertEqual(len(result.completed_missions), 2)
+        self.assertIn("通关5次任意关卡", result.completed_missions[0])
+        self.assertIn("未知XYZ", result.completed_missions[1])
+        self.assertEqual([(r.trait, r.count) for r in result.requirements if "通关" in r.description],
+                         [("quest_clears", 5)])
+        self.assertGreaterEqual(result.total_runs, 5)
+
+    def test_human_servant_target_uses_enemies_with_both_traits(self):
+        solver = MasterMissionSolver()
+        req = solver.parse_chinese_mission("击败3骑持有『人之力的从者（战斗中被召唤出来的敌人除外）")
+        self.assertEqual((req.trait, req.count), ("human_servant", 3))
+        quests = {q.id: q for q in solver.quests}
+        self.assertEqual(quests["fuyuki_x_f"].objective_count(req.trait), 2)
+        self.assertEqual(quests["fuyuki_x_e"].objective_count(req.trait), 0)
+
     def test_missing_progress_is_not_assumed_zero_or_done(self):
         self.ui.missing_progress = True
         self.assertFalse(self.scanner.scan().success)
@@ -270,6 +302,8 @@ class TestWeeklyStationSafety(unittest.TestCase):
         # Isolate station accounting from the separate Laplace preflight tests.
         self.engine._ensure_laplace = MagicMock(return_value=True)
         self.engine._ensure_craft_essences = MagicMock(return_value=True)
+        self.engine._combat_np_after_actions = MagicMock(return_value=100)
+        self.engine._wait_after_attack = MagicMock()
         self.engine.current_recommendation = SimpleNamespace(laplace={}, slot1_dps="test", direction="Arts",
             slot1_class="Rider", slot1_affinity=2, slot2_support="test", slot3_friend_support="test",
             slot4_backline_support="test", direction_name="test",
@@ -291,6 +325,19 @@ class TestWeeklyStationSafety(unittest.TestCase):
 
     def test_ap_dialog_before_battle_counts_zero(self):
         self.assertFalse(self.run_screens([(GameScreen.CONTINUE_QUEST, {"all_texts": ["补充AP"]})]))
+        self.assertEqual(self.engine.last_weekly_clears, 0)
+        self.ctrl.click.assert_not_called()
+
+    def test_loading_tip_about_defeat_and_ap_does_not_abort_the_battle(self):
+        panel = {'all_texts': ['连续出击'], 'ocr_results': [word('关闭', 640, 830)]}
+        tip = (GameScreen.LOADING, {'all_texts': ['小贴士', '全灭状态的复活', '补充AP']})
+        self.assertTrue(self.run_screens([(GameScreen.PARTY_CONFIRM, {}), tip, tip,
+            (GameScreen.BATTLE_COMBAT, {'wave': 1}), (GameScreen.BATTLE_RESULT, {}),
+            (GameScreen.CONTINUE_QUEST, panel), (GameScreen.REGIONAL_MAP, {})]))
+        self.assertEqual(self.engine.last_weekly_clears, 1)
+
+    def test_real_defeat_still_stops_without_credit_or_extra_inputs(self):
+        self.assertFalse(self.run_screens([(GameScreen.UNKNOWN, {'all_texts': ['全灭', '败北']})]))
         self.assertEqual(self.engine.last_weekly_clears, 0)
         self.ctrl.click.assert_not_called()
 
@@ -363,7 +410,7 @@ class TestWeeklyStationSafety(unittest.TestCase):
 class TestWeeklyRunnerSafety(unittest.TestCase):
     def setUp(self):
         self.mgr = MagicMock()
-        self.mgr.get_connected_devices.return_value = [SimpleNamespace(serial="test", model="test")]
+        self.mgr.select_device.return_value = SimpleNamespace(serial="test", model="test")
         self.runner = WeeklyRunner(device_manager=self.mgr)
         self.runner.log = lambda rep, text: rep.logs.append(text)
         self.fresh = self.runner.solver.solve([MissionRequirement(trait="earth", count=1)])
@@ -443,7 +490,7 @@ class TestWeeklyRunnerSafety(unittest.TestCase):
     def test_unknown_custom_text_is_not_silently_ignored(self):
         report = self.runner.run(custom_mission_texts=["击败3个【地】敌人", "任务文字无法解析"])
         self.assertFalse(report.success)
-        self.mgr.get_connected_devices.assert_not_called()
+        self.mgr.select_device.assert_not_called()
 
     def test_already_complete_weekly_still_requires_claim_verification(self):
         self.engine.auto_scan_and_solve_weekly.side_effect = [self.done, self.done]
@@ -463,7 +510,7 @@ class TestWeeklyRunnerSafety(unittest.TestCase):
         self.assertGreater(report.planned_battles, 0)
         self.assertEqual(report.total_battles, 0)
         self.assertFalse(report.rewards_claimed)
-        self.mgr.get_connected_devices.assert_not_called()
+        self.mgr.select_device.assert_not_called()
 
 
 if __name__ == "__main__":

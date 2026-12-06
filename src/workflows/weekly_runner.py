@@ -92,10 +92,10 @@ class WeeklyRunner:
             self.log(report, "[离线规划] " + result.message)
             return report
 
-        devices = self.device_mgr.get_connected_devices(auto_connect=True)
-        if not devices:
-            return stop("未检测到在线设备")
-        device = devices[0]
+        try:
+            device = self.device_mgr.select_device()
+        except (ValueError, RuntimeError) as error:
+            return stop(str(error))
         report.device_serial = device.serial
         ctrl = FGOController(device_serial=device.serial, adb_path=self.device_mgr.adb_path,
                              log_callback=lambda msg: self.log(report, msg), cancel_event=cancel_event)

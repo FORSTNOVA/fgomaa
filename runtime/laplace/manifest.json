@@ -9,6 +9,6 @@
     "interactive_v3"
   ],
   "source": "https://github.com/chaldea-center/chaldea",
-  "kernel_sha256": "182c38c076bd7fd79dc4945f578aa12e702b7b4ede1fc361f23a74c2e0d60081",
-  "adapter_sha256": "25294160debf49c86f52a814a81a4efa871afd395711d47d3e74f4090f8ca34c"
+  "kernel_sha256": "1bc450050bb7c3a1931c9583b10c2661f85dc60b54d110146ce0e7a55ee7fd5b",
+  "adapter_sha256": "7ca245f2000873699457708a79923ce58a9f878524e15b1cf00e5e7c09f4a8e9"
 }

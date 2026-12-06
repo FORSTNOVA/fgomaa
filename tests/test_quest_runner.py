@@ -19,7 +19,7 @@ class TestQuestRunner(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.devices = MagicMock(adb_path='adb')
-        self.devices.get_connected_devices.return_value=[SimpleNamespace(serial='target')]
+        self.devices.select_device.return_value=SimpleNamespace(serial='target')
         self.runner = QuestRunner(self.parser,self.devices,report_root=self.tmp.name)
         self.engine = MagicMock(last_quest_clears=0,current_recommendation=None)
         self.queue=[{'quest_id':'fuyuki_x_a','runs':1},{'quest_id':'fuyuki_x_e','runs':2},{'quest_id':'fuyuki_x_a','runs':1}]
@@ -49,7 +49,7 @@ class TestQuestRunner(unittest.TestCase):
             result=self.runner.run(self.queue,preview_only=True)
         self.assertTrue(result.success);self.assertEqual(result.status,'preview_passed')
         self.assertEqual(result.confirmed_clears,0)
-        self.devices.get_connected_devices.assert_not_called();self.engine.run_quest.assert_not_called()
+        self.devices.select_device.assert_not_called();self.engine.run_quest.assert_not_called()
 
     def test_complete_queue_counts_actual_clears_and_writes_report(self):
         result=self.runner.run(self.queue,device_serial='target')
@@ -86,7 +86,7 @@ class TestQuestRunner(unittest.TestCase):
         self.assertEqual(result.confirmed_clears,1);self.assertEqual(self.engine.run_quest.call_count,1)
 
     def test_ambiguous_device_is_rejected_before_controller(self):
-        self.devices.get_connected_devices.return_value=[SimpleNamespace(serial='a'),SimpleNamespace(serial='b')]
+        self.devices.select_device.side_effect=ValueError('请选择一个明确的在线设备')
         result=self.runner.run(self.queue)
         self.assertFalse(result.success);self.engine.run_quest.assert_not_called()
 

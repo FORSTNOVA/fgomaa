@@ -15,13 +15,85 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from src.strategy.anchor_verifier import AnchorVerifier
 from src.strategy.screen_detector import ScreenDetector, GameScreen
 
 
 class TestAnchorAndStability(unittest.TestCase):
     """测试 MAA 画面消抖与 FGA 颜色锚点系统"""
+
+    def test_star_choice_blocks_attack_with_either_star_balance(self):
+        with Image.open(Path(__file__).parent / "fixtures/star_choice_modal.png") as img:
+            enabled = img.copy()
+            enabled.paste(img.crop((820, 610, 1100, 665)), (1300, 610))
+            for frame in (img, enabled, img.resize((1280, 720)).convert("RGBA")):
+                self.assertTrue(AnchorVerifier.is_star_choice_dialog_open(frame))
+                self.assertFalse(AnchorVerifier.is_attack_button_ready(frame))
+                self.assertTrue(AnchorVerifier.may_have_combat_modal(frame))
+                self.assertFalse(AnchorVerifier.is_skill_confirm_dialog_open(frame))
+                self.assertFalse(AnchorVerifier.is_skill_target_dialog_open(frame))
+
+    def test_target_over_star_choice(self):
+        with Image.open(Path(__file__).parent / "fixtures/star_choice_then_target.png") as frame:
+            self.assertTrue(AnchorVerifier.is_skill_target_dialog_open(frame))
+            self.assertFalse(AnchorVerifier.is_star_choice_dialog_open(frame))
+            self.assertFalse(AnchorVerifier.is_attack_button_ready(frame))
+            words = ScreenDetector.read_combat_dialog(frame)
+            self.assertTrue(any("请选择对象" in text for _, text, _ in words))
+
+            transition = frame.copy()
+            transition.paste("black", (1635, 190, 1675, 235))
+            self.assertFalse(AnchorVerifier.is_skill_target_dialog_open(transition))
+            self.assertFalse(AnchorVerifier.is_star_choice_dialog_open(transition))
+
+    def test_other_fixture_images_do_not_match_star_choice(self):
+        for path in (Path(__file__).parent / "fixtures").iterdir():
+            if path.name != "star_choice_modal.png" and path.suffix in {".png", ".jpg", ".webp"}:
+                with self.subTest(image=path.name), Image.open(path) as img:
+                    self.assertFalse(AnchorVerifier.is_star_choice_dialog_open(img))
+
+    def test_disabled_master_still_allows_command_cards(self):
+        image = Image.new("RGB", (1920, 1080), (30, 30, 30))
+        draw = ImageDraw.Draw(image)
+        draw.line([(1644, 138), (1768, 14), (1892, 138)], fill="white", width=4)
+        draw.rectangle((1650, 815, 1800, 915), fill=(18, 160, 250))
+        self.assertFalse(AnchorVerifier.is_attack_button_ready(image))
+        draw.rectangle((1745, 282, 1840, 348), fill=(16, 54, 112))
+        self.assertTrue(AnchorVerifier.is_attack_button_ready(image))
+        draw.rectangle((1640, 0, 1896, 188), fill=(30, 30, 30))
+        self.assertFalse(AnchorVerifier.is_attack_button_ready(image))
+
+    def test_ares_commands_require_menu_and_portrait(self):
+        with Image.open(Path(__file__).parent / 'fixtures/ares_commands.webp') as image:
+            self.assertTrue(AnchorVerifier.is_attack_button_ready(image))
+            for region in ((1745, 282, 1840, 348), (1745, 435, 1840, 510), (43, 605, 443, 835)):
+                with self.subTest(region=region):
+                    frame = image.copy()
+                    frame.paste('black', region)
+                    self.assertFalse(AnchorVerifier.is_attack_button_ready(frame))
+
+    def test_sealed_skills_are_unavailable_with_different_underlying_icons(self):
+        frame = Image.new('RGB', (1920, 1080))
+        for status in ('sealed', 'incapacitated'):
+            with Image.open(Path(__file__).parent / f'fixtures/ganesha_{status}_skills.png') as image:
+                frame.paste(image, (65, 818))
+            for skill in (1, 2, 3):
+                self.assertFalse(AnchorVerifier.is_skill_ready(frame, 1, skill))
+
+    def test_card_color_uses_badges_under_different_portraits(self):
+        fixtures = Path(__file__).parent / 'fixtures'
+        with Image.open(fixtures / 'ganesha_card_labels.webp') as strip:
+            frame = Image.new('RGB', (1920, 1080))
+            frame.paste(strip.resize((1920, 290)), (0, 650))
+            self.assertEqual(AnchorVerifier.detect_command_card_colors(frame),
+                             ['Quick', 'Arts', 'Arts', 'Buster', 'Arts'])
+            frame.paste('black', (0, 650, 384, 940))
+            with self.assertRaisesRegex(ValueError, '第1张'):
+                AnchorVerifier.detect_command_card_colors(frame)
+        with Image.open(fixtures / 'command_cards_percival.png') as frame:
+            self.assertEqual(AnchorVerifier.detect_command_card_colors(frame),
+                             ['Arts', 'Arts', 'Buster', 'Arts', 'Quick'])
 
     def test_frame_stability_detection(self):
         """测试连续相同帧判定为绝对静止，动态帧判定为动画过渡"""
@@ -49,7 +121,7 @@ class TestAnchorAndStability(unittest.TestCase):
         img_with_back = Image.fromarray(arr)
 
         has_back = AnchorVerifier.is_card_select_back_button_present(img_with_back)
-        self.assertTrue(has_back, "应当正确检测到右下角蓝色 Back 按钮锚点！")
+        self.assertFalse(has_back, "单独的蓝色区域不能证明选卡托盘已展开")
 
         # 2. 构造一个无蓝色按键的常规战斗画面
         img_no_blue = Image.new("RGB", (1920, 1080), (40, 40, 40))
@@ -89,10 +161,8 @@ class TestAnchorAndStability(unittest.TestCase):
     def test_card_select_precedence_over_combat(self):
         """测试选卡界面具有最高优先级，绝不因顶部残存 BATTLE 1/3 文本而误判为常规战斗"""
         # 模拟选卡界面：顶部有 BATTLE 1/3，右下角有蓝色 Back 按钮与指令卡
-        img_card_select = Image.new("RGB", (1920, 1080), (40, 40, 40))
-        arr = np.array(img_card_select)
-        arr[950:1030, 1620:1850] = [35, 110, 225]
-        test_img = Image.fromarray(arr)
+        with Image.open(Path(__file__).parent / "fixtures/command_cards_percival.png") as image:
+            test_img = image.copy()
 
         # 模拟 OCR 结果同时包含 BATTLE 1/3 与 Back
         dummy_ocr = [

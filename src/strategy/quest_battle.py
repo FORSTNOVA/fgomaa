@@ -2,9 +2,14 @@
 from typing import Any, Optional
 import time
 
+from PIL import Image
+from src.strategy.auto_party_assembler import deployment_slots, to_stage_image
+
+from src.core.task_scope import battle_cleared
 from src.strategy.screen_detector import GameScreen, ScreenDetector
 from src.strategy.auto_team_builder import SERVANT_TACTICAL_DB
 from src.strategy.quest_repeat import repeat_ap, repeat_buttons
+from src.strategy.first_clear_replay import active_replay
 
 
 class QuestBattleExecutor:
@@ -25,10 +30,21 @@ class QuestBattleExecutor:
         if getattr(plan, "kind", "free") == "daily":
             from src.strategy.quest_navigation import navigate_daily_quest
             return navigate_daily_quest(self.engine, plan.quest_id)
+        if getattr(plan, 'kind', None) == 'friendship':
+            from src.strategy.quest_catalog import quest_binding
+            from src.strategy import rank_up
+            rank_up.inspect(self.engine, quest_binding(plan.quest_id), enter_phase=plan.phase, expected_cost=plan.ap_per_run)
+            return True
         if getattr(plan,'kind','free')=='event':
             from src.strategy.event_navigation import resolve_spot
             from src.strategy.quest_catalog import quest_binding
             entry=quest_binding(plan.quest_id)
+            from src.strategy import rank_up
+            if entry is not None and rank_up.is_rank(entry):
+                rec = self.engine.current_recommendation
+                expected = plan.ap_per_run if getattr(plan,'first_clear',False) or rec is None else rec.laplace['quest_ap']
+                rank_up.inspect(self.engine,entry,enter_phase=plan.phase,expected_cost=expected)
+                return True
             if entry is not None:
                 spot=resolve_spot(entry)['spot']
         if getattr(plan,'first_clear',False):
@@ -87,6 +103,7 @@ class QuestBattleExecutor:
         """
         engine = self.engine
         runs_needed = getattr(plan, "runs", 1)
+        replay = active_replay(engine.ctrl)
         spot_name = getattr(plan, "spot", "")
         war_name = getattr(plan, "war", "")
         quest_name = getattr(plan, "name", "")
@@ -101,6 +118,7 @@ class QuestBattleExecutor:
         engine.battle_result_counted = False
         battle_authorized = False
         battle_started = False
+        expired_support_retries = 0
         first_clear_submitted = False
         pending_repeat = self._pending_repeat
         self._pending_repeat = None
@@ -123,6 +141,7 @@ class QuestBattleExecutor:
         elif not self.prepare(plan):
             return False
         validated_quest = engine.current_recommendation.laplace
+        constantine_phase = validated_quest['phase'] if validated_quest.get('quest_id') == 91404701 else None
         quest_name = validated_quest.get("quest_name", quest_name)
         spot_name = validated_quest.get("spot", spot_name)
 
@@ -184,17 +203,61 @@ class QuestBattleExecutor:
             next_screen = None
             all_text_str = " ".join(details.get("all_texts", []))
 
+            if screen == GameScreen.BATTLE_DEFEAT:
+                engine.log("[关卡停止] 当前战斗失败，保留续关界面。")
+                return False
+
+            if screen == GameScreen.SUPPORT_UNAVAILABLE:
+                if (not battle_started and not cleared_runs and expired_support_retries < 2
+                        and getattr(plan,'first_clear',False)
+                        and (war_name == '强化关卡' or
+                             (plan.kind == 'friendship' and validated_quest['account_region'] == 'CN'))):
+                    dismiss = ScreenDetector.find_text_coordinate(details.get('ocr_results', []),'退出',(650,680,1270,980))
+                    if dismiss and not cancelled():
+                        expired_support_retries += 1
+                        engine.log(f'[首通助战] 所选助战已失效，重新登录并复核【{quest_name}】'
+                                   f'原阶段和 AP，第 {expired_support_retries}/2 次重选。')
+                        engine.ctrl.click(*dismiss,delay_after=3)
+                        if not self.navigate(plan,war_name,spot_name,quest_name):
+                            return False
+                        battle_authorized = first_clear_submitted = party_assembled_for_station = False
+                        engine.last_quest_started = False
+                        continue
+                engine.log("[出击停止] 所选助战已失效，请退出提示并重新选择助战。")
+                return False
+            if getattr(plan, 'kind', None) == 'friendship':
+                from src.strategy.interlude import handle_narrative
+                if handle_narrative(engine, details, plan, allow_reward=cleared_runs >= runs_needed):
+                    continue
             if screen == GameScreen.UNKNOWN and "跳过" in all_text_str and any(t in all_text_str for t in ("记录", "自动")):
                 engine.log("[关卡停止] 检测到非预期剧情界面，保留现场，不自动跳过或继续刷本。")
                 return False
 
-            if any(t in all_text_str for t in ["补充AP", "行动力恢复", "恢复行动力", "AP不足", "战斗失败", "全军覆没", "全灭", "败北"]):
+            # 小贴士会介绍“全灭状态的复活”和AP恢复，不能作为失败证据。
+            if screen != GameScreen.LOADING and any(t in all_text_str for t in ["补充AP", "行动力恢复", "恢复行动力", "AP不足", "战斗失败", "全军覆没", "全灭", "败北"]):
                 engine.log("[关卡停止] AP不足或战斗失败；保留已确认场次，不补记通关。")
                 return False
 
             if cleared_runs >= runs_needed:
                 # 严格闭环要求：必须等战斗结算彻底完成，且画面已脱离结算/连续出击（处于地图或大厅）时才允许退出！
-                if screen in [GameScreen.REGIONAL_MAP, GameScreen.MAIN_MENU, GameScreen.MAIN_RECORD, GameScreen.CHALDEA_GATE]:
+                if getattr(plan, 'kind', None) == 'friendship':
+                    from src.strategy.rank_up import rank_list, words, interlude_return
+                    items = words(details['ocr_results'])
+                    if rank_list(items, '幕间物语') or interlude_return(items):
+                        return True
+                elif war_name == '强化关卡':
+                    from src.strategy.rank_up import rank_list, words
+                    reward_text = ''.join(all_text_str.split())
+                    if any(s in reward_text for s in ('技能获得强化','宝具获得强化','SKILLPOWERUP','NPPOWERUP')):
+                        folder = getattr(engine, 'first_clear_observation_dir', None)
+                        if folder and screen == GameScreen.BATTLE_RESULT:
+                            folder.mkdir(parents=True, exist_ok=True)
+                            engine._last_screen_image.save(folder / f'{plan.game_id}_phase{plan.phase}_reward.png')
+                            engine.log(f'[强化结算] {all_text_str}')
+                    if rank_list(words(details.get('ocr_results', []))):
+                        engine.log('[强化战斗结算] 已确认战斗胜利并返回强化任务列表。')
+                        return True
+                elif screen in [GameScreen.REGIONAL_MAP, GameScreen.MAIN_MENU, GameScreen.MAIN_RECORD, GameScreen.CHALDEA_GATE]:
                     engine.log(f"√ [站点达成] [{war_name}] {spot_name} 全部 {runs_needed} 场战斗已圆满完成并返回地图！")
                     return True
                 # 若仍在结算界面或连续出击弹窗中，继续向下交由 BATTLE_RESULT / CONTINUE_QUEST 处理推进
@@ -220,7 +283,7 @@ class QuestBattleExecutor:
             # 弹窗/编制恢复弹窗快速关闭
             if screen in [GameScreen.POPUP_DIALOG, GameScreen.ANNOUNCEMENT, GameScreen.DAVINCI_WORKSHOP, GameScreen.CRAFT_ESSENCE_SELECT] or any(k in all_text_str for k in ["取消队伍编制", "恢复成变更前的状态", "请选择想要执行的项目"]):
                 if "恢复成变更前的状态" in all_text_str or "取消队伍编制" in all_text_str:
-                    confirm_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "决定", region=(960, 800, 1500, 1080)) or (1256, 954)
+                    confirm_btn = ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "决定", region=(920, 800, 1550, 1080)) or (1256, 954)
                     engine.log(f"  [编制弹窗] 检测到取消编制确认框，点击【决定】({confirm_btn})...")
                     engine.ctrl.click(confirm_btn[0], confirm_btn[1], delay_after=1.8)
                     continue
@@ -231,7 +294,7 @@ class QuestBattleExecutor:
                     continue
                 close_pos = (
                     details.get("close_coord")
-                    or ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭", region=(0, 0, 350, 160))
+                    or ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭", region=(0, 0, 420, 160))
                     or ScreenDetector.find_text_coordinate(details.get("ocr_results", []), "关闭")
                     or (960, 835)
                 )
@@ -248,9 +311,29 @@ class QuestBattleExecutor:
                 ocr_res = details.get("ocr_results", [])
                 expected_level = engine.current_recommendation.laplace.get("recommended_level") if engine.current_recommendation else None
                 if expected_level is not None and not engine._support_quest_level_matches(ocr_res, expected_level):
-                    engine.log("[出击停止] 助战页的推荐等级与目标关卡不符或无法确认，禁止进入编队。")
-                    return False
+                    # 限制关卡在同一表头轮播推荐等级和编制限制。
+                    for _ in range(7):
+                        if engine._support_quest_levels(ocr_res):
+                            engine.log('[出击停止] 助战页显示了其他推荐等级，保留现场。')
+                            return False
+                        time.sleep(.6)
+                        current, view = engine.get_current_screen()
+                        if current != GameScreen.SUPPORT_SELECT or cancelled():
+                            return False
+                        ocr_res = view['ocr_results']
+                        if engine._support_quest_level_matches(ocr_res, expected_level):
+                            break
+                    else:
+                        engine.log("[出击停止] 助战页的推荐等级与目标关卡不符或无法确认，禁止进入编队。")
+                        return False
                 engine.log(f"当前处于【助战选择界面】，正在智能选择助战从者...")
+                npc = engine.current_recommendation.laplace.get('npc_support') if engine.current_recommendation else None
+                if npc and not engine.current_recommendation.laplace.get('npc_support_only'):
+                    if not engine.party_assembler.select_event_guests(
+                            engine.ctrl, engine.current_recommendation, engine.chaldea_parser,
+                            engine.first_clear_observation_dir):
+                        return False
+                    continue
                 sup_pos = engine.party_assembler.select_support_on_support_screen(
                     engine.ctrl,
                     engine.current_recommendation,
@@ -273,10 +356,11 @@ class QuestBattleExecutor:
                 engine.ctrl.click(sup_pos[0], sup_pos[1], delay_after=2.5)
                 # 严格闭环验证：确认助战选择生效，成功进入出击编队确认界面
                 for _ in range(5):
-                    post_sc, _ = engine.get_current_screen()
+                    post_sc, post_details = engine.get_current_screen()
                     if post_sc in [GameScreen.PARTY_CONFIRM, GameScreen.BATTLE_COMBAT] or (
                             continuing and post_sc in (GameScreen.LOADING, GameScreen.BATTLE_CARD_SELECT)):
                         engine.log(f"√ [闭环核验] 助战选择生效，已成功进入【{post_sc.value}】！")
+                        next_screen = (post_sc, post_details)
                         break
                     time.sleep(1.0)
                 continue
@@ -291,7 +375,6 @@ class QuestBattleExecutor:
                     return False
                 guidance_logged = False
                 engine.log(">>> [编队确认] 当前处于【出击编队确认界面】...")
-                fresh_img = engine.ctrl.wait_for_still(timeout=2.0, min_still_duration=0.2, diff_threshold=0.012)
 
                 # 若本站尚未完成换人组队，立即在实机界面自动将1号位换为对策打手、2/4号位换为核心辅助
                 if engine.current_recommendation:
@@ -311,32 +394,39 @@ class QuestBattleExecutor:
                         engine.log("[关卡停止] 编队未通过核验，不点击出击。")
                         return False
                     party_assembled_for_station = True
-                    fresh_img = engine.ctrl.wait_for_still(timeout=2.0, min_still_duration=0.2, diff_threshold=0.012)
 
                 self.stage("equipping")
                 if not engine._ensure_craft_essences():
                     return False
                 fresh_img = engine.ctrl.screencap(force_fresh=True)
-                fresh_ocr = ScreenDetector.run_ocr(fresh_img)
+                fresh_norm = fresh_img
+                if isinstance(fresh_img, Image.Image) and fresh_img.size != (1920, 1080):
+                    fresh_norm = fresh_img.resize((1920, 1080))
+                fresh_ocr = ScreenDetector.run_ocr(fresh_norm)
+                stage = to_stage_image(fresh_img) if isinstance(fresh_img, Image.Image) else fresh_img
+                stage_ocr = fresh_ocr if stage is fresh_norm else ScreenDetector.run_ocr(stage)
+                rec = engine.current_recommendation
+                if rec and 'excluded_servant_id' in rec.laplace:
+                    engine.party_assembler.verify_excluded_servant(stage, stage_ocr, rec)
+                npc = rec.laplace.get('npc_support') if rec else None
+                if npc and 'transformed_np' in npc:
+                    engine.party_assembler.verify_transformed_party_guest(stage, stage_ocr, deployment_slots(rec)[3], npc)
                 # 真实实机阵容识别与策略自适应匹配
-                detected_party, detected_strat, team_logs = engine.detector.identify_party_from_screen(fresh_ocr)
+                detected_party, detected_strat, team_logs = engine.detector.identify_party_from_screen(stage_ocr)
                 for tl in team_logs:
                     engine.log(f"  [实机阵容感知] {tl}")
 
-                rec = engine.current_recommendation
                 slot1_is_recommended = False
                 if rec and rec.slot1_dps:
                     # 检查 1 号位识别名称是否与推荐打手一致
-                    if rec.slot1_dps in detected_party.slot1_servant or detected_party.slot1_servant in rec.slot1_dps:
+                    if not rec.laplace.get("npc_support") and (rec.slot1_dps in detected_party.slot1_servant or detected_party.slot1_servant in rec.slot1_dps):
                         slot1_is_recommended = True
                     else:
-                        dps_id = None
-                        for sid, meta in SERVANT_TACTICAL_DB.items():
-                            if meta.name == rec.slot1_dps or rec.slot1_dps in meta.name:
-                                dps_id = sid
-                                break
+                        dps_id = rec.slot1_svt_id or next(
+                            (sid for sid, meta in SERVANT_TACTICAL_DB.items()
+                             if meta.name == rec.slot1_dps or rec.slot1_dps in meta.name), None)
                         if dps_id:
-                            m_ok, _ = engine.party_assembler.verify_slot_has_servant(fresh_img, 1, dps_id)
+                            m_ok, _ = engine.party_assembler.verify_slot_has_servant(fresh_img, deployment_slots(rec)[1], dps_id)
                             if m_ok:
                                 slot1_is_recommended = True
 
@@ -349,13 +439,13 @@ class QuestBattleExecutor:
                     return False
 
                 engine.current_combat_turn = 1
-                engine.party_slot_to_screen_slot = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6}
+                engine.party_slot_to_screen_slot = deployment_slots(rec)
                 engine.executed_waves.clear()
                 engine.battle_result_counted = False
                 engine.result_stall_count = 0
 
-                start_pos = ScreenDetector.find_text_coordinate(fresh_ocr, "开始任务", region=(1400, 800, 1920, 1080)) or \
-                            ScreenDetector.find_text_coordinate(fresh_ocr, "开始", region=(1400, 800, 1920, 1080)) or \
+                start_pos = ScreenDetector.find_text_coordinate(fresh_ocr, "开始任务", region=(1250, 800, 1920, 1080)) or \
+                            ScreenDetector.find_text_coordinate(fresh_ocr, "开始", region=(1250, 800, 1920, 1080)) or \
                             (1750, 940)
                 engine.log(f"出击确认就绪，点击右下角金色【开始任务】大按钮: {start_pos}...")
                 if (getattr(plan,'first_clear',False) or getattr(plan,'single_submission',False)) and first_clear_submitted:
@@ -370,12 +460,13 @@ class QuestBattleExecutor:
                 battle_started = False
                 # 严格闭环验证：确认出击指令生效，画面进入过图加载或局内战斗
                 for _ in range(6):
-                    post_sc, _ = engine.get_current_screen()
+                    post_sc, post_details = engine.get_current_screen()
                     if post_sc in [GameScreen.LOADING, GameScreen.BATTLE_COMBAT, GameScreen.BATTLE_CARD_SELECT]:
                         engine.last_quest_started = True
                         if post_sc in [GameScreen.BATTLE_COMBAT, GameScreen.BATTLE_CARD_SELECT]:
                             battle_started = True
                         engine.log(f"√ [闭环核验] 出击指令生效，画面已成功进入【{post_sc.value}】！")
+                        next_screen = (post_sc, post_details)
                         break
                     time.sleep(1.0)
                 continue
@@ -400,10 +491,100 @@ class QuestBattleExecutor:
                     engine.log("[战斗等待] 未确认当前波次，不默认第一波或执行技能。")
                     time.sleep(0.5)
                     continue
+                if (engine.current_recommendation and engine.current_recommendation.laplace.get("passed")
+                        and type(details.get("turn")) is not int):
+                    engine.log("[战斗等待] 已验证方案需读清当前回合后再执行。")
+                    time.sleep(.5)
+                    continue
                 detected_turn = details.get("turn") or engine.current_combat_turn
                 np_map = details.get("np_percentages") or {}
                 wave = detected_wave if (1 <= detected_wave <= 3) else min(3, engine.current_combat_turn)
+                if constantine_phase == 2 and not engine.executed_waves:
+                    from src.strategy.interlude import verify_constantine_hud
+                    verify_constantine_hud(engine, validated_quest['steps'], 2, 1, detected_wave, detected_turn)
+                if validated_quest.get('quest_id') == 912500602 and 'reinforcement_batches' in validated_quest:
+                    counter = ScreenDetector.read_battle_counter(engine._last_screen_image)
+                    if counter != (1, 1):
+                        raise ValueError(f'梵高增援战需实机确认 1/1 波，实读 {counter}')
+                gauges = validated_quest.get('gauge_hp')
+                if 'enemy_forms' in validated_quest:
+                    from src.strategy.interlude import verify_enemy_form, verify_mixed_gauge_front
+                    evidence = verify_enemy_form(engine,validated_quest['enemy_forms'],detected_wave,detected_turn,
+                                                 plan.game_id,plan.phase)
+                    if detected_turn in (2,3):
+                        verify_mixed_gauge_front(engine, engine.active_strategy.turns[detected_turn], validated_quest['party_hud_labels'],
+                                                details['ocr_results'], evidence)
+                    wave = detected_turn
+                elif 'mixed_gauge_turns' in validated_quest:
+                    from src.strategy.interlude import verify_mixed_gauge_turn, verify_mixed_gauge_front
+                    evidence = verify_mixed_gauge_turn(engine, validated_quest['mixed_gauge_turns'], engine.current_combat_turn,
+                                                       detected_wave, detected_turn, plan.game_id, plan.phase)
+                    if detected_turn > 1 and validated_quest['mixed_gauge_turns'][detected_turn-2]['wave'] == detected_wave:
+                        if 'party_hud_labels' not in validated_quest:
+                            raise ValueError(f'已保存方案缺少第{detected_turn}回合从者身份依据，请人工接管；截图 {evidence}')
+                        verify_mixed_gauge_front(engine, engine.active_strategy.turns[detected_turn], validated_quest['party_hud_labels'],
+                                                details['ocr_results'], evidence)
+                    wave = detected_turn
+                elif 'turn_limit' in validated_quest:
+                    steps = validated_quest['steps']
+                    if (detected_turn != engine.current_combat_turn or not 1 <= detected_turn <= len(steps)
+                            or detected_wave != steps[detected_turn-1]['wave']):
+                        raise ValueError('实机波次或回合与延长回合模拟不符，保留战斗现场')
+                    exact_batch = 'reinforcement_batches' in validated_quest
+                    if exact_batch or 'mixed_boss_hp' in validated_quest or 'defeat_npc_id' in validated_quest or validated_quest['turn_limit'] > 9:
+                        from src.strategy.interlude import verify_reinforcements
+                        verify_reinforcements(steps, detected_turn, detected_wave, detected_turn, details['ocr_results'], engine=engine,
+                                              first_hp_is_upper_bound='mixed_boss_hp' in validated_quest and detected_turn == 2,
+                                              exact_batch=exact_batch)
+                        if validated_quest['quest_id'] == 91201102 and steps[detected_turn-1].get('defeated_npc_id') == validated_quest['defeat_npc_id']:
+                            from src.strategy.interlude import target_edison
+                            target_edison(engine)
+                    wave = detected_turn
+                elif gauges:
+                    from src.strategy.interlude import verify_gauge_turn
+                    opening_hp = [step['enemies'][0]['hp'] for step in validated_quest['steps']]
+                    followup_hp = (validated_quest['steps'][detected_turn-1].get('opening_hp_by_card_colors')
+                                   if 1 <= detected_turn <= len(opening_hp) else None)
+                    verify_gauge_turn(opening_hp, engine.current_combat_turn, wave, detected_turn, details['ocr_results'],
+                                      image=engine._last_screen_image, followup_hp=followup_hp,
+                                      card_colors=engine.ctrl.last_np_followup_colors if followup_hp is not None else ())
+                    # 已验证的方案按回合索引。同一波破血条后执行下一回合的指令。
+                    wave = detected_turn
+                elif validated_quest.get('gauge_schedule'):
+                    schedule = validated_quest['gauge_schedule']
+                    if detected_turn != engine.current_combat_turn or not 1 <= detected_turn <= len(schedule):
+                        raise ValueError('多波换血条回合与已验证方案不符')
+                    expected = schedule[detected_turn-1]
+                    if detected_wave != expected['wave']:
+                        raise ValueError('多波换血条的实机波次与已验证方案不符')
+                    if expected['hp'] is not None:
+                        from src.strategy.interlude import verify_reinforcements
+                        verify_reinforcements(validated_quest['steps'],detected_turn,detected_wave,detected_turn,details['ocr_results'],engine=engine)
+                    wave = detected_turn
+                if validated_quest.get('reinforcement') and 'turn_limit' not in validated_quest:
+                    from src.strategy.interlude import verify_reinforcements
+                    exact_batch = 'reinforcement_batches' in validated_quest
+                    verify_reinforcements(validated_quest['steps'], engine.current_combat_turn, wave, detected_turn,
+                                          details['ocr_results'], engine=engine, constantine_phase=constantine_phase,
+                                          exact_batch=exact_batch)
+                    wave = detected_turn
                 is_extra_turn_in_wave = (wave in engine.executed_waves)
+                if replay:
+                    directive = engine.active_strategy.turns.get(wave) if engine.active_strategy else None
+                    proof = engine.current_recommendation.laplace if engine.current_recommendation else {}
+                    reused = proof.get("passed") and proof.get("reused_from_phase") == plan.phase - 1
+                    if reused and replay.previous:
+                        previous = replay.previous.get(wave)
+                        if type(details.get("turn")) is not int:
+                            engine.log("[首胜回放] 回合数未读清，重新取帧。")
+                            continue
+                        if (wave != len(engine.executed_waves) + 1 or
+                                (previous and previous.turn != detected_turn)):
+                            engine.log("[首胜回放停止] 实机波次或回合与首胜进度不符。")
+                            return False
+                    replay.begin_wave(wave, details.get("turn"), directive, reused, engine.party_slot_to_screen_slot)
+                    if replay.reference:
+                        engine.log(f"[首胜回放] 第{wave}波、第{detected_turn}回合与已通关记录一致，执行已验证动作。")
 
                 combat_ocr = details.get("ocr_results", [])
                 slot1_txt = " ".join([t for b, t, _ in combat_ocr if any(80 <= p[0] <= 480 and 920 <= p[1] <= 1080 for p in b)])
@@ -414,8 +595,9 @@ class QuestBattleExecutor:
                 if engine.current_recommendation and engine.current_recommendation.direction in ["Arts", "Buster", "Quick"]:
                     preferred_color = engine.current_recommendation.direction
 
+                wave_total = len(validated_quest.get("waves") or []) or 3
                 engine.log(
-                    f"★ [局内战斗] Wave {wave}/3 | 第 {detected_turn} 回合 | 实时 NP: 1号位={np_map.get(1, '?')}%, 2号位={np_map.get(2, '?')}%, 3号位={np_map.get(3, '?')}%"
+                    f"★ [局内战斗] Wave {detected_wave}/{wave_total} | 第 {detected_turn} 回合 | 实时 NP: 1号位={np_map.get(1, '?')}%, 2号位={np_map.get(2, '?')}%, 3号位={np_map.get(3, '?')}%"
                 )
 
                 # 释放技能前进行局内核验
@@ -431,7 +613,7 @@ class QuestBattleExecutor:
                     engine.executed_waves.add(wave)
                     if engine.active_strategy is not None:
                         turn_data = engine.active_strategy.turns[wave]
-                        engine.log(f"★ 执行「{engine.active_strategy.name}」Wave {wave}/3 技能时序...")
+                        engine.log(f"★ 执行「{engine.active_strategy.name}」第 {detected_turn} 回合技能时序（第 {detected_wave}/{wave_total} 波）...")
                         if engine._execute_turn_actions(turn_data, wave) is False:
                             engine.log("[Laplace 停止] 技能或换人未执行成功，不继续释放宝具。")
                             return False
@@ -453,7 +635,7 @@ class QuestBattleExecutor:
                 if engine.active_strategy and wave in engine.active_strategy.turns:
                     turn = engine.active_strategy.turns[wave]
                     raw_np = turn.np_servant
-                    np_idx = None if turn.attack_mode == "facecards" else engine.party_slot_to_screen_slot.get(raw_np, raw_np)
+                    np_idx = None if turn.attack_mode in ("facecards","charge_wait") else engine.party_slot_to_screen_slot.get(raw_np, raw_np)
 
                 # 若当前主核 NP 未满 100%，检查场上是否有其他从者 NP >= 100% 可以开宝具直接清场
                 if final_np1 < 100 and not (engine.current_recommendation and engine.current_recommendation.laplace.get("passed")):
@@ -462,26 +644,30 @@ class QuestBattleExecutor:
                         engine.log(f"  [智能选核] 1号位 NP 未满 ({final_np1}%)，改由满充能的 {alt_np} 号位从者 (NP={np_map.get(alt_np)}%) 释放宝具！")
                         np_idx = alt_np
 
-                engine.log("  [指令出击] 普通攻击清场（不点宝具）" if np_idx is None else f"  [指令出击] 释放 {np_idx} 号位宝具。")
-                if engine.ctrl.select_attack_and_np(np_servant_idx=np_idx, preferred_color=preferred_color, allow_support_np=False) is False:
+                engine.log("  [指令出击] 普通攻击（不点宝具）" if np_idx is None else f"  [指令出击] 释放 {np_idx} 号位宝具。")
+                any_cards = (replay and replay.reference and np_idx is None and any(
+                    step.get("wave") == wave and step.get("attack_mode") == "facecards"
+                    and step.get("facecard_proof", {}).get("all_triples") is True
+                    for step in proof.get("steps", [])))
+                first_np = ({'first_np_region': validated_quest['account_region']}
+                            if 'enemy_forms' in validated_quest and detected_turn in (2,3) else {})
+                if engine.ctrl.select_attack_and_np(np_servant_idx=np_idx, preferred_color=None if any_cards else preferred_color,
+                                                    allow_support_np=False, **first_np) is False:
                     return False
 
+                if replay and replay.current:
+                    replay.attack_started = time.monotonic()
+                    if replay.reference:
+                        replay.replayed_waves.append(wave)
                 engine.current_combat_turn = detected_turn + 1
-                engine._wait_after_attack(max_wait=25.0)
+                if engine._wait_after_attack(max_wait=85.0, previous=(detected_wave, detected_turn)) is False:
+                    return False
                 continue
 
             # 7. 战斗选卡误入 (BATTLE_CARD_SELECT)
             if screen == GameScreen.BATTLE_CARD_SELECT:
-                if engine.current_recommendation and engine.current_recommendation.laplace.get("passed"):
-                    engine.log("[Laplace 停止] 意外停留在选卡页面，不按默认1号位补点。")
-                    return False
-                if not battle_authorized:
-                    return False
-                battle_started = True
-                engine.log("处于选卡状态，激活宝具并选卡...")
-                engine.ctrl.select_attack_and_np(np_servant_idx=1, preferred_color="Arts", allow_support_np=False)
-                engine._wait_after_attack(max_wait=25.0)
-                continue
+                engine.log("[选卡停止] 未确认本回合的出牌进度，保留现场。")
+                return False
 
             # 8. 连续出击弹窗 (CONTINUE_QUEST) - 提升到结算前处理，避免连续出击被战利品结算误判或误关
             has_continue_panel = (
@@ -496,6 +682,8 @@ class QuestBattleExecutor:
                         return False
                     engine.battle_result_counted = True
                     cleared_runs += 1
+                    step_count = 0
+                    battle_cleared()
                     engine.last_weekly_clears = cleared_runs
                     engine.last_quest_clears = cleared_runs
                     self.stage("settling")
@@ -535,6 +723,8 @@ class QuestBattleExecutor:
 
             # 9. 战利品结算 (BATTLE_RESULT)
             if screen == GameScreen.BATTLE_RESULT:
+                if replay:
+                    replay.finish_attack()
                 self.stage("settling")
                 ocr_res = details.get("ocr_results", [])
                 if not engine.battle_result_counted:
@@ -543,6 +733,9 @@ class QuestBattleExecutor:
                         return False
                     engine.battle_result_counted = True
                     cleared_runs += 1
+                    # 战斗已确认获胜，结算有独立的有界步骤预算。
+                    step_count = 0
+                    battle_cleared()
                     engine.last_weekly_clears = cleared_runs
                     engine.last_quest_clears = cleared_runs
                     self.stage("settling")
@@ -568,7 +761,7 @@ class QuestBattleExecutor:
                     engine.ctrl.click(reject_friend[0], reject_friend[1], delay_after=1.5)
                     continue
 
-                next_pos = ScreenDetector.find_text_coordinate(ocr_res, "下一步", region=(1400, 900, 1920, 1080))
+                next_pos = ScreenDetector.find_text_coordinate(ocr_res, "下一步", region=(1250, 900, 1920, 1080))
                 if next_pos:
                     engine.log(f"当前处于战利品结算界面，点击右下角金色【下一步】: {next_pos}...")
                     engine.ctrl.click(next_pos[0], next_pos[1], delay_after=1.2)

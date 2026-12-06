@@ -1,6 +1,7 @@
 """指定苹果恢复：赤铜按当前关卡AP缺口批量选择，提交一次并核对实际AP。"""
 import re
 import time
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,10 @@ APPLE_NAMES={'bronze':'赤铜果实','blue':'青铜果实','silver':'白银果�
 
 
 class AppleLimitReached(ValueError):pass
+
+
+class AppleUnavailable(ValueError):
+    """列表中的目标果实已置灰或库存为零。"""
 
 
 def refill_count(apple,required_ap,available_ap):
@@ -43,11 +48,37 @@ def words(ocr,region):
             and x1<=sum(p[0] for p in b)/4<=x2 and y1<=sum(p[1] for p in b)/4<=y2]
 
 
-def current_ap(ocr):
+def current_ap(ocr,image=None):
     values=[(int(m[1]),int(m[2])) for t,_,_ in words(ocr,(100,940,650,1060))
-            if (m:=re.fullmatch(r'行动力(\d+)/(\d+)',t))]
-    if len(values)!=1 or values[0][1]<=0:raise ValueError('未唯一识别实际行动力')
-    return values[0]
+            if (m:=re.fullmatch(r'行动力(\d{1,4})/(\d{1,3})',unicodedata.normalize('NFKC',t)))]
+    if len(values)>1:raise ValueError('未唯一识别实际行动力')
+    if values:
+        if values[0][1]<=0:raise ValueError('实际行动力上限无效')
+        return values[0]
+    if not isinstance(image,Image.Image):raise ValueError('未唯一识别实际行动力')
+
+    # 全屏检测可能漏掉斜杠。只重读HUD同一行，不按旧值或固定上限拆分数字。
+    # 保留完整“行动力”标签与纯数字两种裁剪，避免标签边缘被误认成额外的1。
+    frame=image.convert('RGB')
+    if frame.size!=(1920,1080):frame=frame.resize((1920,1080))
+    readings=[]
+    # 整行字形在 y=999..1025；多余的上下背景会使斜杠在整行识别时读成 1。
+    for region,pattern in [((260,996,490,1028),r'行动力(\d{1,4})/(\d{1,3})'),
+                           ((354,990,490,1032),r'(\d{1,4})/(\d{1,3})')]:
+        crop=frame.crop(region)
+        for scale in (1,2):
+            result,_=ScreenDetector.get_ocr().text_recognizer(
+                np.asarray(crop.resize((crop.width*scale,crop.height*scale))))
+            if not result or len(result)!=1:raise ValueError('未确认HUD局部行动力')
+            text,score=result[0]
+            match=re.fullmatch(pattern,clean(unicodedata.normalize('NFKC',text)))
+            if float(score)<.65 or match is None:raise ValueError('未确认HUD局部行动力')
+            value=(int(match[1]),int(match[2]))
+            if value[1]<=0:raise ValueError('实际行动力上限无效')
+            readings.append(value)
+    if any(value!=readings[0] for value in readings[1:]):
+        raise ValueError('HUD行动力局部识别不一致')
+    return readings[0]
 
 
 def is_recovery_menu(ocr):
@@ -55,18 +86,24 @@ def is_recovery_menu(ocr):
     return '行动力回复' in top and '消耗道具回复行动力' in top
 
 
-def apple_row(ocr,apple):
+def apple_row(ocr,apple,image=None):
     if apple not in APPLE_NAMES:raise ValueError('只允许指定的苹果种类')
     if not is_recovery_menu(ocr):raise ValueError('不是行动力回复道具列表')
     names=[(x,y) for t,x,y in words(ocr,(650,180,1100,780)) if t==APPLE_NAMES[apple]]
     if len(names)!=1:return None
     x,y=names[0]
+    if isinstance(image, Image.Image) and image.size == (1920,1080):
+        # 名称和库存之间的空白底色，在可用行约为233，置灰行约为94。
+        band = np.asarray(image.crop((1000,round(y)-8,1170,round(y)+8)).convert('L'))
+        if np.mean((band >= 75) & (band <= 120)) > .95:
+            raise AppleUnavailable(f'{APPLE_NAMES[apple]}当前不可用（条目置灰），请检查库存或更改体力恢复选项')
     counts=[int(m[1]) for t,_,_ in words(ocr,(1200,y-35,1470,y+35))
             if (m:=re.fullmatch(r'(\d+)个持有',t))]
     gains=[int(m[1]) for t,_,_ in words(ocr,(650,y+55,1450,min(y+125,855)))
            if '消耗1个' in t and (m:=re.search(r'\+(\d+)',t))]
-    if len(counts)!=1 or len(gains)!=1:raise ValueError('不能核对所选苹果的库存或回复量')
-    if counts[0]<=0:raise ValueError('所选苹果库存不足，不改用其他资源')
+    if len(counts)!=1:raise ValueError(f'未能读清{APPLE_NAMES[apple]}的持有数量，已停止恢复')
+    if len(gains)!=1:raise ValueError(f'未能读清{APPLE_NAMES[apple]}的回复量，已停止恢复')
+    if counts[0]<=0:raise AppleUnavailable(f'{APPLE_NAMES[apple]}库存不足，请更改体力恢复选项')
     return {'point':(round(x),round(y)),'inventory':counts[0],'gain':gains[0]}
 
 
@@ -116,14 +153,20 @@ def apple_confirmation(ocr,apple,image=None,expected_count=1):
         values=[m for t,_,_ in words(ocr,region) if (m:=re.fullmatch(pattern,t))]
         if len(values)!=1:raise ValueError('不能唯一核对苹果使用确认信息')
         return values[0]
+    def labelled_ap(label,region):
+        fields = sorted(words(ocr,region),key=lambda word:word[1])
+        line = ''.join(t for t,_,_ in fields)
+        match = re.fullmatch(label+r'[:：]{1,2}(\d+)/(\d+)',line)
+        if not match:
+            raise ValueError('不能核对果实确认页的'+label)
+        return int(match[1]),int(match[2])
     if '消耗果实回复行动力' in [t for t,_,_ in words(ocr,(600,50,1350,150))]:
         button_y=876
         headers=[t for t,_,_ in words(ocr,(650,160,1100,265))]
         if headers!=[name]:raise ValueError('确认窗口的苹果种类不符')
         count=int(single(re.escape(name)+r'的消耗数[:：](\d+)个',(650,500,1300,590))[1])
-        before=single(r'现在行动力[:：](\d+)/(\d+)',(650,580,1300,650))
-        after=single(r'回复后行动力[:：](\d+)/(\d+)',(650,660,1300,745))
-        before_ap,max_ap=int(before[1]),int(before[2]);after_ap,after_max=int(after[1]),int(after[2])
+        before_ap,max_ap=labelled_ap('现在行动力',(650,580,1300,650))
+        after_ap,after_max=labelled_ap('回复后行动力',(650,660,1300,745))
         statement=[t for t,_,_ in words(ocr,(500,750,1450,820))]
         if f'是否执行消耗{name}来回复行动力？' not in statement:
             raise ValueError('确认文字不符，不提交苹果使用')
@@ -159,13 +202,24 @@ class AppleRecovery:
         if self.report_dir:
             self.report_dir.mkdir(parents=True,exist_ok=True)
             image.save(self.report_dir/f'{time.time_ns()}_{label}.png')
+        if isinstance(image, Image.Image) and image.size != (1920, 1080):
+            image = image.resize((1920, 1080))
         return image,ScreenDetector.run_ocr(image)
 
     def find_apple(self,apple):
         # 先看当前页，再回顶搜索；始终限制在已核对的恢复列表中拖动。
         for step in range(6):
-            _,ocr=self.frame('menu')
-            row=apple_row(ocr,apple)
+            image,ocr=self.frame('menu')
+            try:
+                row=apple_row(ocr,apple,image)
+            except AppleUnavailable:
+                raise
+            except ValueError:
+                # The list may still be moving after a swipe. Reread without
+                # touching it, keeping the same fruit and inventory checks.
+                time.sleep(.4)
+                image,ocr=self.frame('menu_retry')
+                row=apple_row(ocr,apple,image)
             if row:return row
             self.check_cancel()
             if step<2:self.ctrl.swipe(1100,350,1100,745,duration_ms=300)
@@ -178,18 +232,33 @@ class AppleRecovery:
             if close is None:raise ValueError('未确认恢复列表关闭按钮')
             self.check_cancel();self.ctrl.click(*close,delay_after=.5)
 
+    @staticmethod
+    def recovery_surface(image, ocr):
+        screen = ScreenDetector.detect(image)[0]
+        if screen == GameScreen.CHALDEA_GATE:
+            from src.strategy.rank_up import rank_list, words as rank_words
+            return rank_list(rank_words(ocr))
+        return screen in (GameScreen.MAIN_MENU, GameScreen.REGIONAL_MAP)
+
     def restore_once(self,apple,required_ap,on_submit,*,max_count=1):
-        if apple not in APPLE_NAMES:raise ValueError('不允许使用苹果以外的资源')
+        priority = ('blue','silver','gold') if apple == 'blue_silver_gold' else (apple,)
+        if any(item not in APPLE_NAMES for item in priority):raise ValueError('不允许使用苹果以外的资源')
         if type(max_count) is not int or not 1<=max_count<=999:raise ValueError('无效的剩余果实上限')
         self.check_cancel();image,ocr=self.frame('before')
-        before,cap=current_ap(ocr)
+        before,cap=current_ap(ocr,image)
         if before>=required_ap:return None
-        screen,_,_=ScreenDetector.detect(image)
-        if screen not in (GameScreen.MAIN_MENU,GameScreen.REGIONAL_MAP):
+        if not self.recovery_surface(image,ocr):
             raise ValueError('仅在已确认的大厅或关卡地图恢复体力')
         self.check_cancel()
         self.ctrl.click(282,1048,delay_after=.6)
-        row=self.find_apple(apple)
+        for apple in priority:
+            try:
+                row=self.find_apple(apple)
+                break
+            except AppleUnavailable:
+                if apple == priority[-1]:
+                    raise
+                self.log(f'[苹果顺序] {APPLE_NAMES[apple]}当前不可用，核对下一种果实。')
         expected={'bronze':{10},'blue':{40},'silver':{cap//2,(cap+1)//2},'gold':{cap}}[apple]
         if row['gain'] not in expected:raise ValueError('所选苹果的回复量异常')
         self.check_cancel();self.ctrl.click(*row['point'],delay_after=.6)
@@ -228,18 +297,18 @@ class AppleRecovery:
         self.ctrl.click(*confirmation['confirm'],delay_after=.6)
         # 只轮询结果，绝不重复点击决定。
         for _ in range(8):
-            _,ocr=self.frame('after')
-            try:actual,actual_cap=current_ap(ocr)
+            image,ocr=self.frame('after')
+            try:actual,actual_cap=current_ap(ocr,image)
             except ValueError:continue
             if actual_cap==cap and confirmation['after_ap']<=actual<=confirmation['after_ap']+1:
                 if confirmation_open(ocr):
                     self.ctrl._safe_sleep(.4);continue
                 self.close_menu(ocr)
                 closed_image,closed_ocr=self.frame('verified')
-                verified,verified_cap=current_ap(closed_ocr)
+                verified,verified_cap=current_ap(closed_ocr,closed_image)
                 if verified_cap!=cap or not confirmation['after_ap']<=verified<=confirmation['after_ap']+1:
                     raise ValueError('关闭恢复窗口后AP未通过复核')
-                if ScreenDetector.detect(closed_image)[0] not in (GameScreen.MAIN_MENU,GameScreen.REGIONAL_MAP):
+                if not self.recovery_surface(closed_image,closed_ocr):
                     raise ValueError('未确认恢复后已返回大厅或地图')
                 self.log(f"[苹果恢复通过] {APPLE_NAMES[apple]} ×{count}，行动力 {confirmation['before_ap']}→{verified}。")
                 return {**event,'status':'verified','after_ap':verified}

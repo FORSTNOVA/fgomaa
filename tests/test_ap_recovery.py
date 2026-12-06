@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock,patch
 
 from PIL import Image
-from src.strategy.ap_recovery import (APPLE_NAMES,AppleRecovery,apple_confirmation,apple_row,
+from src.strategy.ap_recovery import (APPLE_NAMES,AppleRecovery,AppleUnavailable,apple_confirmation,apple_row,
                                       AppleLimitReached,button_point,confirmation_open,current_ap,numeric_ap,
                                       refill_count,quantity_plus)
 from src.strategy.screen_detector import GameScreen,ScreenDetector
@@ -42,7 +42,8 @@ class TestRealAppleScreens(unittest.TestCase):
         for apple,frame,stock,gain in [('gold','menu_top',268,144),('silver','menu_top',91,72),
                                        ('blue','menu_lower',116,40),('bronze','menu_lower',340,10)]:
             with self.subTest(apple=apple):
-                value=apple_row(self.frames[frame][1],apple)
+                image,ocr=self.frames[frame]
+                value=apple_row(ocr,apple,image)
                 self.assertEqual((value['inventory'],value['gain']),(stock,gain))
         with self.assertRaises(ValueError):apple_row(self.frames['menu_top'][1],'stone')
 
@@ -68,6 +69,14 @@ class TestRealAppleScreens(unittest.TestCase):
         with self.assertRaises(ValueError):apple_confirmation(ocr,'gold')
         with patch('src.strategy.ap_recovery.numeric_ap',side_effect=[(1,144),(160,144)]):
             with self.assertRaisesRegex(ValueError,'AP变化'):apple_confirmation(ocr,'gold',image)
+
+    def test_split_recovery_ap_label_on_rank_quest(self):
+        ocr = confirmation(apple='silver',before=5,after=77)
+        ocr[4:5] = [word('回复后行动力：',850,700),word(':77/144',1050,700)]
+        result = apple_confirmation(ocr,'silver')
+        self.assertEqual((result['count'],result['before_ap'],result['after_ap']),(1,5,77))
+        with self.assertRaises(ValueError):
+            apple_confirmation(ocr+[word('22/144',1170,700)],'silver')
 
     def test_map_background_low_confidence_button_requires_local_label_verification(self):
         image,ocr=self.frames['confirm_gold_map']
@@ -109,6 +118,19 @@ class TestAppleRecoveryGuards(unittest.TestCase):
         with self.assertRaises(ValueError):apple_row(menu+[word('10个持有',1371,662)],'bronze')
         with self.assertRaises(ValueError):apple_row(menu[2:],'bronze')
 
+    def test_disabled_stock_misread_as_circled_one_stops_before_click(self):
+        controller=MagicMock()
+        helper=AppleRecovery(controller)
+        image=Image.new('RGB',(1920,1080),'white')
+        image.paste((96,93,87),(990,680,1190,710))
+        ocr=[word('行动力回复',960,80),word('消耗道具回复行动力',960,120),
+             word('赤铜果实',772,693),word('①个持有',1382,690),word('消耗1个，回复行动力+10',880,784)]
+        helper.frame=MagicMock(return_value=(image,ocr))
+        with self.assertRaisesRegex(ValueError,'赤铜果实当前不可用'):
+            helper.find_apple('bronze')
+        controller.click.assert_not_called()
+        controller.swipe.assert_not_called()
+
     def test_local_numeric_disagreement_is_never_replaced_by_estimate(self):
         image=Image.new('RGB',(1920,1080))
         engine=MagicMock();engine.text_recognizer.side_effect=[([('14/144',.9)],None),([('114/144',.9)],None)]
@@ -140,6 +162,29 @@ class TestAppleRecoveryGuards(unittest.TestCase):
                                                   (None,hud(10)),(None,hud(10))])
         self.assertEqual((result['status'],result['after_ap']),('verified',10))
         self.assertEqual(sum(c.args[:2]==(1260,876) for c in controller.click.call_args_list),1)
+
+    def test_priority_uses_first_available_named_fruit(self):
+        order = ['blue','silver','gold']
+        for index,(apple,gain) in enumerate(zip(order,[40,72,144])):
+            with self.subTest(apple=apple):
+                helper,_=self.recovery([(None,hud()),(None,confirmation(apple,after=gain)),
+                                        (None,hud(gain)),(None,hud(gain))])
+                helper.find_apple.side_effect=[AppleUnavailable()] * index + [
+                    {'point':(770,660),'inventory':3,'gain':gain}]
+                with patch.object(ScreenDetector,'detect',return_value=(GameScreen.REGIONAL_MAP,{},.99)):
+                    result=helper.restore_once('blue_silver_gold',21,lambda event:None)
+                self.assertEqual(result['apple'],apple)
+                self.assertEqual([call.args[0] for call in helper.find_apple.call_args_list],order[:index+1])
+
+    def test_unreadable_stock_does_not_advance_priority(self):
+        helper,_=self.recovery([(None,hud())])
+        helper.find_apple.side_effect=ValueError('库存不明确')
+        submit=MagicMock()
+        with patch.object(ScreenDetector,'detect',return_value=(GameScreen.REGIONAL_MAP,{},.99)):
+            with self.assertRaisesRegex(ValueError,'库存不明确'):
+                helper.restore_once('blue_silver_gold',21,submit)
+        helper.find_apple.assert_called_once_with('blue')
+        submit.assert_not_called()
 
     def test_submit_is_before_decide_and_exception_prevents_resource_use(self):
         helper,controller=self.recovery([(None,hud()),(None,confirmation())])

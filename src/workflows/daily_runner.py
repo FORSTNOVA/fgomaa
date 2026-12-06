@@ -75,15 +75,13 @@ class DailyRunner:
             return False
 
         # 1. 确保设备连接
-        devices = self.device_mgr.get_connected_devices(auto_connect=True)
-        if not devices:
-            return DailyTaskReport(
-                success=False,
-                device_serial="None",
-                logs=["[错误] 未检测到任何在线设备，请先启动模拟器！"]
-            )
+        try:
+            active_device = self.device_mgr.select_device()
+        except (ValueError, RuntimeError) as error:
+            report = DailyTaskReport(success=False, device_serial="None")
+            self.log(report, f"[错误] {error}")
+            return report
 
-        active_device = devices[0]
         report = DailyTaskReport(success=True, device_serial=active_device.serial)
         self.log(report, f"已连接目标设备: {active_device.serial} ({active_device.model})")
 

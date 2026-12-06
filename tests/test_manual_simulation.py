@@ -132,6 +132,32 @@ class TestManualPreparation(unittest.TestCase):
         p=patch('src.strategy.manual_simulation.resolve_versions',return_value=({'skill_ids':[1,2,3],'np_id':4,'ascension':4},[]))
         p.start();self.addCleanup(p.stop)
 
+    def test_two_member_restriction_and_support_count(self):
+        sim = ManualSimulation(self.service)
+        quest = self.service._load_quest.return_value[1]
+        duo = {**self.plan, 'party':self.plan['party'][:2], 'turns':self.plan['turns'][:1]}
+        with self.assertRaisesRegex(ValueError, '标准关卡需 6 人'):
+            sim.prepare(ManualPlan.model_validate(duo), self.parser)
+        quest['restrictions'] = [{'restriction':{'type':'svtNum', 'targetVals':[2]}}]
+        with self.assertRaisesRegex(ValueError, '该关卡限制 2 人'):
+            sim.prepare(ManualPlan.model_validate(self.plan), self.parser)
+        for second in self.plan['party'][1:3]:
+            duo['party'][1] = second
+            payload, _ = sim.prepare(ManualPlan.model_validate(duo), self.parser)
+            self.assertEqual([s['is_friend'] for s in payload['request']['team']],
+                             [False, second['source'] == 'support'])
+        duo['party'][0] = self.plan['party'][2]
+        with self.assertRaisesRegex(ValueError, '最多包含一名助战'):
+            ManualPlan.model_validate(duo)
+
+    def test_duo_rejects_out_of_party_action_slots(self):
+        for action in ({'kind':'skill','skill':1,'actor':3}, {'kind':'master','skill':1,'target':3},
+                       {'kind':'master','skill':3,'swap':[1,4]}):
+            plan = {**self.plan, 'party':self.plan['party'][:2],
+                    'turns':[{'actions':[action, {'kind':'facecards'}]}]}
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, '槽位超出'):
+                ManualPlan.model_validate(plan)
+
     def test_mash_paladin_uses_form_growth_and_battle_identity(self):
         self.plan['party'][5]['svt_id']=800100
         mash=ServantProfile(svt_id=800100,name='玛修',lv=102,ascension=4,costume_id=17)

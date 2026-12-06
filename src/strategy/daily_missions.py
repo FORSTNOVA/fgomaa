@@ -19,7 +19,7 @@ class DailyMissions:
 
     @staticmethod
     def active(img, ocr):
-        pos = ScreenDetector.find_text_coordinate(ocr, "日常", region=(850, 130, 1080, 270))
+        pos = ScreenDetector.find_text_coordinate(ocr, "日常", region=(780, 130, 1140, 270))
         if pos is None:
             return False
         x, y = pos
@@ -75,7 +75,7 @@ class DailyMissions:
         return False
 
     def claim(self, initial_ocr):
-        tab = ScreenDetector.find_text_coordinate(initial_ocr, "日常", region=(850, 130, 1080, 270))
+        tab = ScreenDetector.find_text_coordinate(initial_ocr, "日常", region=(780, 130, 1140, 270))
         if tab is None or self.engine.is_cancelled():
             return False
         self.ctrl.click(*tab, delay_after=1)
@@ -84,11 +84,11 @@ class DailyMissions:
             if not self.active(img, ocr) or self.engine.is_cancelled():
                 return False
             for _ in range(5):
-                if ScreenDetector.find_text_coordinate(ocr, "全部", region=(1400, 270, 1910, 370)):
+                if ScreenDetector.find_text_coordinate(ocr, "全部", region=(1220, 270, 1910, 370)):
                     break
-                toggle = next((ScreenDetector.find_text_coordinate(ocr, label, region=(1400, 270, 1910, 370))
+                toggle = next((ScreenDetector.find_text_coordinate(ocr, label, region=(1220, 270, 1910, 370))
                                for label in ("可领取", "进行中", "已达成")
-                               if ScreenDetector.find_text_coordinate(ocr, label, region=(1400, 270, 1910, 370))), None)
+                               if ScreenDetector.find_text_coordinate(ocr, label, region=(1220, 270, 1910, 370))), None)
                 if toggle is None or self.engine.is_cancelled():
                     return False
                 self.ctrl.click(*toggle, delay_after=0.6)
@@ -97,7 +97,7 @@ class DailyMissions:
                     return False
             else:
                 return False
-            button = ScreenDetector.find_text_coordinate(ocr, "统一领取", region=(1400, 270, 1910, 370))
+            button = ScreenDetector.find_text_coordinate(ocr, "统一领取", region=(1220, 270, 1910, 370))
             if button is not None:
                 self.ctrl.click(*button, delay_after=0.8)
                 for _ in range(5):

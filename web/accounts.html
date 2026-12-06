@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多账号挂机 · FGOMAA</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 "Microsoft YaHei UI",sans-serif;color:#e6edf5;background:#0e141d}body{max-width:1120px;margin:32px auto;padding:0 24px}header,.row,form{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:26px}h2{font-size:20px;margin:0}a{color:#66d6fb}form,article{background:#192230;padding:18px;border:1px solid #344455;border-radius:10px;margin:14px 0}button,input,select{font:inherit;color:inherit;background:#101924;border:1px solid #52657b;border-radius:6px;padding:5px 10px}input[type=number]{width:64px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button.primary{background:#175677}.row{margin:9px 0}small,summary{color:#afbdd0}pre{white-space:pre-wrap;overflow:auto;max-height:230px;font-size:12px}#error{color:#ffb4a2}#empty{color:#afbdd0}
+</style>
+<header><h1>多账号挂机</h1><a href="/index.html">返回主界面</a></header>
+<form id="create"><input id="name" required maxlength="60" placeholder="账号名称" aria-label="账号名称"><select id="region" aria-label="区服"><option value="CN">国服</option><option value="JP">日服</option></select><select id="devices" required aria-label="绑定设备"></select><button type="button" id="refresh">刷新设备</button><button class="primary">添加账号</button></form>
+<p id="error" role="alert"></p><p id="empty">添加账号后，可以分别导入资料、启动和暂停任务。</p><main></main>
+<template id="card"><article><header><h2></h2><strong class="state"></strong></header><small class="binding"></small>
+<div class="row"><button data-op="bind">绑定上方设备</button><button data-op="acquire">从绑定设备获取账号 JSON</button><button data-op="import">导入账号 JSON</button><input type="file" hidden accept=".json"></div>
+<div class="row"><select class="task" aria-label="任务"></select><label class="quantity">场数 <input type="number" value="3" min="1" max="999"></label><button class="primary" data-op="start">开始</button><button data-op="pause">暂停</button><button data-op="resume">继续</button><button data-op="stop">停止</button></div>
+<small class="hint"></small><details><summary>本次任务日志</summary><pre></pre></details></article></template>
+<script>
+const $=s=>document.querySelector(s), cards=new Map(), names={daily:'日常',weekly:'周常',farm:'当前自由关卡连刷',rank:'强化任务',interlude:'幕间任务'};
+async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});const data=await r.json();if(!r.ok)throw Error(data.message||r.statusText);return data}
+async function perform(fn){try{$('#error').textContent='';await fn()}catch(e){$('#error').textContent=e.message}}
+async function devices(){const d=await api('/api/devices');$('#devices').replaceChildren(...d.devices.map(v=>new Option(v.model+' · '+v.serial,v.serial)))}
+function settings(el){const t=el.querySelector('.task').value;el.querySelector('.quantity').hidden=!(t==='farm'||(t==='daily'&&el.dataset.region==='CN'));el.querySelector('.hint').textContent=({farm:'开始前在该设备打开目标关卡的出击编队确认页。',rank:'开始前打开强化任务列表。',interlude:'开始前打开幕间任务列表。'})[t]||''}
+async function update(){const data=await api('/api/accounts');$('#empty').hidden=!!data.accounts.length;
+for(const a of data.accounts){let el=cards.get(a.id);if(!el){el=$('#card').content.firstElementChild.cloneNode(true);el.dataset.region=a.region;cards.set(a.id,el);$('main').append(el);
+const task=el.querySelector('.task');for(const k of a.region==='JP'?['daily','weekly','farm','rank','interlude']:['daily','weekly','farm'])task.add(new Option(names[k],k));task.onchange=()=>settings(el);settings(el);
+const file=el.querySelector('[type=file]');file.onchange=()=>perform(async()=>{if(file.files.length){await api('/api/accounts',{action:'import',id:a.id,account:JSON.parse(await file.files[0].text())});file.value='';await update()}});
+el.onclick=e=>{const op=e.target.dataset.op;if(!op)return;if(op==='import'){file.click();return}perform(async()=>{await api('/api/accounts',{id:a.id,action:op,serial:$('#devices').value,task:task.value,runs:Number(el.querySelector('[type=number]').value)});await update()})};}
+el.querySelector('h2').textContent=a.name;el.querySelector('.binding').textContent=[a.region,a.device_kind,a.serial,a.display&&a.display.width+'×'+a.display.height+' '+a.display.mode,a.acquisition?'从者 '+a.acquisition.servants+' · 概念礼装 '+a.acquisition.craft_essences+' · 御主礼装 '+a.acquisition.mystic_codes:a.imported?'账号资料已导入':'待导入账号资料'].filter(Boolean).join(' · ');
+el.querySelector('.state').textContent=[names[a.task],a.state,a.cleared>0?'已通关 '+a.cleared+' 场':''].filter(Boolean).join(' · ');
+for(const b of el.querySelectorAll('[data-op]')){const op=b.dataset.op;b.disabled=op==='resume'?!['已暂停','暂停中'].includes(a.state):op==='pause'?a.state!=='运行中':op==='stop'?!a.busy||a.state==='停止中':!!a.busy||(op==='start'&&!a.imported&&el.querySelector('.task').value!=='farm')}
+el.querySelector('pre').textContent=a.log;}}
+$('#create').onsubmit=e=>{e.preventDefault();perform(async()=>{await api('/api/accounts',{action:'create',name:$('#name').value,region:$('#region').value,serial:$('#devices').value});$('#name').value='';await update()})};
+$('#refresh').onclick=()=>perform(devices);perform(devices);async function poll(){try{await update()}catch(e){$('#error').textContent=e.message}setTimeout(poll,2000)}poll();
+</script></html>

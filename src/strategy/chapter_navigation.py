@@ -95,11 +95,12 @@ def record_coordinate(ocr, part):
 
 def interlude_list(ocr):
     from src.strategy.screen_detector import ScreenDetector
-    return bool(ScreenDetector.find_text_coordinate(ocr,'关闭',region=(0,0,350,150))
-                and sum(normalize(text)=='主线物语' and float(score)>=.55
-                        and 950<sum(p[0] for p in box)/4<1850
-                        and 150<sum(p[1] for p in box)/4<1000
-                        for box,text,score in ocr)>=2)
+    if not ScreenDetector.find_text_coordinate(ocr,'关闭',region=(0,0,420,160)):
+        return False
+    labels = [normalize(text) for box,text,score in ocr if float(score)>=.55
+              and 950<sum(p[0] for p in box)/4<1850 and 150<sum(p[1] for p in box)/4<1000]
+    return labels.count('主线物语')>=2 or (
+        '主线物语' in labels and '深海电脑乐土' in labels and 'seraph' in labels)
 
 
 class ChapterNavigator(OrdealNavigator):
@@ -118,7 +119,7 @@ class ChapterNavigator(OrdealNavigator):
         if record and ((current_part is not None and current_part != part)
                        or (self.wid != 310 and interlude_list(ocr))):
             back = next((pos for text in ('关闭','返回','管理室') if
-                         (pos := ScreenDetector.find_text_coordinate(ocr,text,region=(0,0,350,150))) is not None),None)
+                         (pos := ScreenDetector.find_text_coordinate(ocr,text,region=(0,0,420,160))) is not None),None)
             if back is None:
                 return False
             self.engine.log(f'[章节重定向] 当前为主线记录{current_part}，返回终端选择主线记录{part}。')

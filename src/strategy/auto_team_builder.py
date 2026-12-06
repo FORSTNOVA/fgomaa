@@ -22,10 +22,11 @@ class ServantMeta(BaseModel):
     svt_id: int
     name: str
     class_name: str           # Saber, Archer, Lancer, Rider, Caster, Assassin, Berserker, Avenger, Alterego, MoonCancer, Foreigner, Ruler, Pretender
-    role: str                 # "dps_aoe", "support", "sub_dps"
+    role: str                 # "dps_aoe", "dps_st", "support", "sub_dps"
     card_color: str           # "Arts", "Buster", "Quick"
     self_charge_skill: int = 0        # 自充技能位于第几个技能 (1, 2, 3; 0 表示无自充)
     max_self_charge: int = 0          # 10级时自充幅度 (如 30, 50, 80, 100)
+    min_self_charge: Optional[int] = None
     secondary_charge_skill: int = 0   # 第二自充技能位 (如摩根 2 技 20% 充能)
     secondary_max_charge: int = 0
     buff_skills: List[int] = Field(default_factory=list)  # 输出打手需要开启的增伤技能位
@@ -44,6 +45,13 @@ SERVANT_TACTICAL_DB: Dict[int, ServantMeta] = {
     500800: ServantMeta(svt_id=500800, name="梅林", class_name="Caster", role="support", card_color="Buster", self_charge_skill=1, max_self_charge=20),
     2800300: ServantMeta(svt_id=2800300, name="阿瓦隆女士", class_name="Pretender", role="support", card_color="Arts", self_charge_skill=2, max_self_charge=20),
 
+    # 单体宝具用于单敌波次或双打手队伍的关底。
+    2800200: ServantMeta(svt_id=2800200, name="赫费斯提翁", class_name="Pretender", role="dps_st", card_color="Arts", self_charge_skill=2, min_self_charge=60, max_self_charge=120, buff_skills=[1, 3]),
+    605100: ServantMeta(svt_id=605100, name="河上彦斋", class_name="Assassin", role="dps_st", card_color="Buster", self_charge_skill=3, min_self_charge=20, max_self_charge=30, buff_skills=[1, 3]),
+    700700: ServantMeta(svt_id=700700, name="弗拉德三世", class_name="Berserker", role="dps_st", card_color="Arts", self_charge_skill=1, max_self_charge=30, buff_skills=[2, 3]),
+    703900: ServantMeta(svt_id=703900, name="伽拉忒亚", class_name="Berserker", role="dps_st", card_color="Arts", self_charge_skill=1, min_self_charge=20, max_self_charge=20, buff_skills=[1]),
+    2300100: ServantMeta(svt_id=2300100, name="BB(MoonCancer)", class_name="MoonCancer", role="dps_st", card_color="Arts", buff_skills=[3]),
+    202700: ServantMeta(svt_id=202700, name="克洛伊·冯·爱因兹贝伦", class_name="Archer", role="dps_st", card_color="Arts", self_charge_skill=3, min_self_charge=30, max_self_charge=50, buff_skills=[2]),
     # ==================== 狂阶与泛用Extra打手 (Universal AoE DPS) ====================
     704000: ServantMeta(svt_id=704000, name="摩根", class_name="Berserker", role="dps_aoe", card_color="Buster", self_charge_skill=1, max_self_charge=30, secondary_charge_skill=2, secondary_max_charge=20, buff_skills=[1]),
     703300: ServantMeta(svt_id=703300, name="阿周那〔Alter〕", class_name="Berserker", role="dps_aoe", card_color="Buster", self_charge_skill=2, max_self_charge=30, buff_skills=[1, 2]),
@@ -86,7 +94,7 @@ SERVANT_TACTICAL_DB: Dict[int, ServantMeta] = {
 
     # ==================== 枪阶打手 (克制弓阶: 弓之修炼场) ====================
     304000: ServantMeta(svt_id=304000, name="谜之Alterego·Λ", class_name="Lancer", role="dps_aoe", card_color="Arts", self_charge_skill=3, max_self_charge=60, buff_skills=[1, 2, 3]),
-    304700: ServantMeta(svt_id=304700, name="珀西瓦尔", class_name="Lancer", role="dps_aoe", card_color="Arts", self_charge_skill=2, max_self_charge=20, buff_skills=[1, 2, 3]),
+    304700: ServantMeta(svt_id=304700, name="珀西瓦尔", class_name="Lancer", role="dps_aoe", card_color="Arts", self_charge_skill=1, max_self_charge=20, buff_skills=[1]),
     304800: ServantMeta(svt_id=304800, name="妖精骑士兰斯洛特", class_name="Lancer", role="dps_aoe", card_color="Buster", self_charge_skill=3, max_self_charge=100, buff_skills=[1, 3]),
     303200: ServantMeta(svt_id=303200, name="埃列什基伽勒(Lancer)", class_name="Lancer", role="dps_aoe", card_color="Buster", self_charge_skill=2, max_self_charge=50, buff_skills=[2, 3]),
     303000: ServantMeta(svt_id=303000, name="帕尔瓦蒂", class_name="Lancer", role="dps_aoe", card_color="Quick", self_charge_skill=1, max_self_charge=10, buff_skills=[1, 2]),
@@ -461,7 +469,9 @@ class AutoTeamBuilder:
         if meta.self_charge_skill <= 0 or meta.max_self_charge <= 0:
             return 0
         slv = prof.skills[meta.self_charge_skill - 1]
-        if meta.max_self_charge == 30:
+        if meta.min_self_charge is not None:
+            base = meta.min_self_charge
+        elif meta.max_self_charge == 30:
             base = 20
         elif meta.max_self_charge == 50:
             base = 30
@@ -647,7 +657,7 @@ class AutoTeamBuilder:
         计算最优配队方向、克制打手、助战与 3T 技能序列
         """
         q_info = None
-        if quest_id.startswith("atlas_cn_") or target_quest.startswith("atlas_cn_"):
+        if quest_id.startswith(("atlas_cn_", "atlas_jp_")) or target_quest.startswith(("atlas_cn_", "atlas_jp_")):
             from src.strategy.quest_catalog import quest_profile
             q_info = quest_profile(quest_id or target_quest)
         # 1. 优先以精确 ID / 关卡名 / 地点名命中
@@ -714,7 +724,9 @@ class AutoTeamBuilder:
             if dps_id is not None and svt_id != dps_id:
                 continue
             meta = SERVANT_TACTICAL_DB.get(svt_id)
-            if not meta or meta.role == "support":
+            if not meta or meta.role == "support" or prof.in_storage:
+                continue
+            if meta.role == "dps_st" and any(count != 1 for count in waves):
                 continue
 
             if enemy_classes:
@@ -780,7 +792,7 @@ class AutoTeamBuilder:
             affinity_score = (affinity * 120.0) + (30.0 if affinity >= 1.5 else 0.0)
             np_score = prof.np_lv * 14.0
             charge_score = (total_own_np * 0.45)
-            lv_score = max(0, prof.lv - 80) * 0.6
+            lv_score = (prof.lv - 80) * 0.6
             ce_synergy_score = round(ce_score * 0.25, 1)
 
             total_score = round(affinity_score + dir_score + ce_synergy_score + np_score + charge_score + lv_score, 1)
@@ -805,7 +817,7 @@ class AutoTeamBuilder:
             })
 
         # 先比较职阶克制；宝具、练度与礼装评分只在同一克制倍率内决定顺序。
-        candidates.sort(key=lambda x: (x["affinity"], x["score"]), reverse=True)
+        candidates.sort(key=lambda x: (x["affinity"], x["meta"].role == "dps_st", x["score"]), reverse=True)
 
         # 若账户为空或无匹配打手，使用默认摩根兜底
         if not candidates:
@@ -854,7 +866,7 @@ class AutoTeamBuilder:
                 direction_reason = (
                     f"检测到账号持有【{c_stat.name}】(技能 {'/'.join(map(str, c_stat.skills))}，提供{c_stat.actual_charge}%充能与蓝魔放)"
                     f" 与【{o_stat.name}】(70%充能+宝威翻倍)，针对【{q_info['quest_name']}】({q_info['enemy_class_cn']}) "
-                    f"选用 {best['affinity']}倍克制 蓝卡光炮【{best['name']}】(宝具Lv.{best['np_lv']})，4号位奥伯龙换人进场核弹秒杀关底。"
+                    f"选用 {best['affinity']}倍克制 蓝卡宝具【{best['name']}】(宝具Lv.{best['np_lv']})，4号位奥伯龙换人进场核弹秒杀关底。"
                 )
             elif use_waver_swap:
                 sup4_name = "诸葛孔明" if supports["waver"].owned else "莱妮丝"
@@ -863,7 +875,7 @@ class AutoTeamBuilder:
                 mystic_code = "迦勒底战斗服 / 决战用迦勒底制服 (换人服)"
                 direction_reason = (
                     f"检测到账号持有【{c_stat.name}】与50%充能拐【{sup4_name}】，"
-                    f"针对【{q_info['quest_name']}】({q_info['enemy_class_cn']}) 选用 {best['affinity']}倍克制 蓝卡光炮【{best['name']}】换人3T连发。"
+                    f"针对【{q_info['quest_name']}】({q_info['enemy_class_cn']}) 选用 {best['affinity']}倍克制 蓝卡宝具【{best['name']}】换人3T连发。"
                 )
             else:
                 direction_name = "蓝卡双C呆不换人冲浪 3T 队"
@@ -872,7 +884,7 @@ class AutoTeamBuilder:
                 direction_reason = (
                     f"检测到账号持有【{c_stat.name}】(技能 {'/'.join(map(str, c_stat.skills))}，提供{c_stat.actual_charge}%充能与蓝魔放)，"
                     f"且当前目标【{q_info['quest_name']}】敌方为{q_info['enemy_class_cn']}，"
-                    f"选用 {best['affinity']}倍克制 的蓝卡光炮【{best['name']}】(宝具Lv.{best['np_lv']}) 可实现不换人稳定 3T 连发。"
+                    f"选用 {best['affinity']}倍克制 的蓝卡宝具【{best['name']}】(宝具Lv.{best['np_lv']}) 可实现不换人稳定 3T 连发。"
                 )
 
             slot2_sup = "阿尔托莉雅·Caster"
